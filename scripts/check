@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+mode=${1:-all}
+case "$mode" in
+    rust|deps|comments|all) ;;
+    *) echo "Usage: scripts/check [rust|deps|comments|all]" >&2; exit 2 ;;
+esac
+
+if [[ $mode == all || $mode == comments ]]; then
+    ast-grep test --skip-snapshot-tests
+    ast-grep scan
+    if [[ $mode == comments ]]; then
+        exit 0
+    fi
+fi
+
+members=$(cargo metadata --locked --no-deps --format-version 1 |
+    jq -er '.workspace_members | length')
+if [[ "$members" == 0 ]]; then
+    echo "Workspace has no members. Skipping formatting, linting, tests and dependency graph checks."
+    if [[ $mode != rust ]]; then
+        cargo deny fetch db
+    fi
+    exit 0
+fi
+
+if [[ $mode != deps ]]; then
+    cargo fmt --all --check
+    cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+    cargo test --workspace --all-features --locked
+fi
+if [[ $mode != rust ]]; then
+    cargo deny --locked check -A license-not-encountered
+fi

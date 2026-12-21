@@ -1,0 +1,61 @@
+id: rust-comments
+valid:
+  - 'let url = "https://example.org";'
+  - 'let raw = r#"/* not a comment */ //"#;'
+  - '// https://github.com/rust-lang/rust/issues/123'
+  - '// SPDX-License-Identifier: Apache-2.0'
+  - |
+    //! Module contract.
+    /// Public contract.
+    pub fn run() {}
+  - '/** Public contract. */ pub struct Clip;'
+  - |
+    // SAFETY: The caller guarantees the pointer is valid.
+    unsafe { ptr.read() }
+  - |
+    pub mod video {
+        //! Module contract.
+        /// First line.
+        /// Second line.
+        #[derive(Debug)]
+        pub struct Clip;
+    }
+  - |
+    pub trait Render {
+        /// Returns the rendered frame.
+        fn frame(&self);
+    }
+  - |
+    pub enum Format {
+        /// Audio only.
+        Audio,
+    }
+  - |
+    fn run() {
+        // SAFETY: The caller guarantees the pointer is valid.
+        let value = unsafe { ptr.read() };
+    }
+invalid:
+  - 'let frames = 1; // Set the frame count.'
+  - '// TODO: remove this'
+  - '/* disabled(); /* nested */ */'
+  - '//// banner'
+  - '// See https://example.org/issue/1 for details'
+  - '// https://example.org/issue/1 plus a paragraph'
+  - |
+    fn run() {
+        /// A disguised comment.
+        let value = 1;
+    }
+  - '// SAFETY: some arbitrary text'
+  - |
+    /// Explains a private helper.
+    fn helper() {}
+  - '// ast-grep-ignore: rust-comments'
+  - |
+    // SAFETY: This is not unsafe.
+    let n = 1;
+  - |
+    /// Describes an internal function.
+    #[inline]
+    pub(crate) fn helper() {}
