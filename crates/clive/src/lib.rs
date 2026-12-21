@@ -3,12 +3,13 @@ mod project;
 mod render;
 mod workspace;
 
-pub use project::{Change, Edit, Project, Shot, Source};
+pub use project::{Change, Edit, Project, RevisionConflict, Shot, Source};
 pub use render::Preset;
 pub use workspace::Directory;
 
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     env,
     fs::File,
     io::Write,
@@ -23,6 +24,7 @@ pub struct Media {
 }
 
 impl Media {
+    /// Load the operator-selected local bundle and verify its build and protocol restrictions.
     pub fn bundled() -> Result<Self> {
         let root = if let Some(dir) = env::var_os("CLIVE_BUNDLE") {
             PathBuf::from(dir).canonicalize()?
@@ -49,6 +51,16 @@ impl Media {
                     .any(|flag| version.contains(flag))
             {
                 return Err("unsupported media build, run scripts/build-media".into());
+            }
+            let listing =
+                String::from_utf8(run(media.tool(name).args(["-hide_banner", "-protocols"]))?)?;
+            let protocols: BTreeSet<_> = listing
+                .lines()
+                .filter(|l| l.starts_with(' '))
+                .map(str::trim)
+                .collect();
+            if protocols != ["fd", "pipe"].into() {
+                return Err("media bundle must support only fd and pipe protocols".into());
             }
         }
         Ok(media)
@@ -86,6 +98,17 @@ impl Media {
         cmd
     }
 
+    fn decodable(&self) -> Result<BTreeSet<String>> {
+        let codecs =
+            String::from_utf8(run(self.tool("ffmpeg").args(["-hide_banner", "-codecs"]))?)?;
+        Ok(codecs
+            .lines()
+            .filter(|line| line.trim_start().starts_with('D'))
+            .filter_map(|line| line.split_whitespace().nth(1).map(str::to_owned))
+            .collect())
+    }
+
+    /// Return stream and container metadata from an open source.
     pub fn probe(&self, source: File) -> Result<Value> {
         let entries = concat!(
             "format=duration,start_time,size,format_name:",
@@ -106,12 +129,14 @@ impl Media {
         Ok(serde_json::from_slice(&data)?)
     }
 
+    /// Write one PNG at or after the requested source time.
     pub fn frame(&self, source: File, start_ms: u64, width: u32, mut output: File) -> Result<()> {
         if !(16..=4096).contains(&width) {
             return Err("frame width must be 16..4096".into());
         }
         let bytes = run(self.decode(source, start_ms).args([
-            "-an",
+            "-map",
+            "0:v:0",
             "-frames:v",
             "1",
             "-vf",
@@ -129,6 +154,7 @@ impl Media {
         Ok(())
     }
 
+    /// Write an offline SRT transcript with times relative to the requested excerpt.
     pub fn transcribe(
         &self,
         source: File,
@@ -147,7 +173,8 @@ impl Media {
         let wav = run(self.decode(source, start_ms).args([
             "-t",
             &format!("{duration_ms}ms"),
-            "-vn",
+            "-map",
+            "0:a:0",
             "-ac",
             "1",
             "-ar",
@@ -168,8 +195,10 @@ impl Media {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
-        let sent = child.stdin.take().unwrap().write_all(&wav);
+        let mut input = child.stdin.take().unwrap();
+        let writer = std::thread::spawn(move || input.write_all(&wav));
         let result = child.wait_with_output()?;
+        let sent = writer.join().map_err(|_| "speech input thread failed")?;
         if !result.status.success() || result.stdout.is_empty() {
             return Err(format!(
                 "speech analysis failed: {}",
@@ -182,6 +211,7 @@ impl Media {
         Ok(())
     }
 
+    /// Verify both render presets and report local speech file availability.
     pub fn doctor(&self) -> Result<Value> {
         for (option, required) in [
             ("-encoders", "libvpx-vp9 libopus"),

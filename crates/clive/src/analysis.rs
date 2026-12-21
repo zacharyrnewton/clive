@@ -24,7 +24,8 @@ impl Media {
         let raw = run(self.decode(source, 0).args([
             "-t",
             "7201",
-            "-vn",
+            "-map",
+            "0:a:0",
             "-af",
             "aresample=8000:async=1:first_pts=0",
             "-ac",
@@ -47,6 +48,7 @@ impl Media {
             .collect())
     }
 
+    /// Group 20 ms RMS windows at or above the dBFS threshold across gaps up to `gap_ms`.
     pub fn levels(&self, source: File, threshold: f64, gap_ms: usize) -> Result<Value> {
         if !(-100.0..=0.0).contains(&threshold) {
             return Err("use a threshold from -100 to 0 dBFS".into());
@@ -78,6 +80,7 @@ impl Media {
         )
     }
 
+    /// Measure shared audio lag. A positive lag means the other recording is later.
     pub fn compare(&self, reference: File, other: File, max_ms: usize) -> Result<Value> {
         if !(1..=2000).contains(&max_ms) {
             return Err("lag search must be 1..2000 ms".into());
@@ -87,6 +90,7 @@ impl Media {
         Ok(json!(alignment(&a, &b, max_ms)))
     }
 
+    /// Compare each edited microphone to a complete export at sampled positions.
     pub fn sync(&self, project: &Project, media: &Directory, export: File) -> Result<Value> {
         let edit = project.edit();
         let expected = edit.samples(edit.frames()?);
@@ -134,6 +138,7 @@ impl Media {
             .ok_or_else(|| "missing rendered audio".into())
     }
 
+    /// Decode the first picture and sound streams for duration, loudness and freeze checks.
     pub fn check(&self, source: File) -> Result<Value> {
         let out = self
             .decode(source, 0)
@@ -143,6 +148,10 @@ impl Media {
                 "-nostats",
                 "-progress",
                 "pipe:1",
+                "-map",
+                "0:v:0?",
+                "-map",
+                "0:a:0?",
                 "-vf",
                 "blackdetect=d=0.3,freezedetect=n=-55dB:d=1",
                 "-af",

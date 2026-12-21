@@ -32,6 +32,7 @@ pub struct Shot {
     pub right: Option<String>,
 }
 
+/// A complete shot list on a shared source clock. All millisecond ranges are half open.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Edit {
@@ -86,6 +87,17 @@ pub enum Change {
     Redo,
 }
 
+/// The saved revision when an edit's precondition failed.
+#[derive(Debug)]
+pub struct RevisionConflict(pub u64);
+
+impl std::fmt::Display for RevisionConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "revision conflict, review revision {}", self.0)
+    }
+}
+impl std::error::Error for RevisionConflict {}
+
 pub(crate) fn round(value: u64, n: u64, d: u64) -> u64 {
     (value * n + d / 2) / d
 }
@@ -105,6 +117,7 @@ impl Edit {
     pub(crate) fn samples(&self, frames: u64) -> u64 {
         round(frames, 48000 * self.rate[1], self.rate[0])
     }
+    /// Validate timing and routing and count output frames after omissions.
     pub fn frames(&self) -> Result<u64> {
         let [n, d] = self.rate;
         let [w, h] = self.size;
@@ -232,6 +245,8 @@ impl Snapshot {
         previous: Option<&Snapshot>,
     ) -> Result<()> {
         self.edit.frames()?;
+        let codecs = media.decodable()?;
+        let length = self.edit.samples(self.edit.frame(self.edit.end_ms)) as f64 / 48000.;
         for (id, s) in &self.edit.sources {
             let mut file = dir.read(&s.file)?;
             let hash = fingerprint(&mut file)?;
@@ -247,7 +262,10 @@ impl Snapshot {
             }
             let meta = media.probe(file)?;
             let streams = meta["streams"].as_array().ok_or("no streams")?;
-            let end = (self.edit.end_ms as i64 + s.offset_ms) as f64 / 1000.;
+            let seconds = |v: &Value| v.as_str()?.parse::<f64>().ok();
+            let origin = seconds(&meta["format"]["start_time"]).unwrap_or_default();
+            let start = (self.edit.start_ms as i64 + s.offset_ms) as f64 / 1000.;
+            let end = (start + length).max((self.edit.end_ms as i64 + s.offset_ms) as f64 / 1000.);
             for (kind, used) in [
                 ("audio", s.gain_db.is_some()),
                 ("video", self.edit.video(id)),
@@ -259,6 +277,10 @@ impl Snapshot {
                     .iter()
                     .find(|v| v["codec_type"] == kind)
                     .ok_or_else(|| format!("missing {kind} for {id}"))?;
+                let codec = stream["codec_name"].as_str().unwrap_or("unknown");
+                if !codecs.contains(codec) {
+                    return Err(format!("no {kind} decoder for {codec} in source {id}").into());
+                }
                 if s.still {
                     if !matches!(
                         meta["format"]["format_name"].as_str(),
@@ -267,12 +289,18 @@ impl Snapshot {
                         return Err("still must be a PNG or JPEG".into());
                     }
                 } else {
-                    let seconds = |v: &Value| v.as_str()?.parse::<f64>().ok();
+                    let stream_start = seconds(&stream["start_time"]).unwrap_or(origin) - origin;
+                    if stream_start > start + 0.000001 {
+                        return Err(format!(
+                            "{kind} for {id} begins at {stream_start}s after {start}s"
+                        )
+                        .into());
+                    }
                     let duration = seconds(&stream["duration"])
-                        .map(|d| d + seconds(&stream["start_time"]).unwrap_or_default())
+                        .map(|d| d + stream_start)
                         .or_else(|| seconds(&meta["format"]["duration"]))
                         .ok_or("unknown duration")?;
-                    if duration < end {
+                    if duration + 0.000001 < end {
                         return Err(
                             format!("{kind} for {id} ends at {duration}s before {end}s").into()
                         );
@@ -321,6 +349,8 @@ impl Project {
 }
 
 impl Media {
+    /// Validate a complete batch against the locked revision. Zero creates a project.
+    /// A dry run returns the proposed changes without publishing a new revision.
     pub fn change(
         &self,
         src: &Directory,
@@ -354,7 +384,7 @@ impl Media {
             Project::load(work, name)?
         };
         if project.revision != expected {
-            return Err(format!("revision conflict, review revision {}", project.revision).into());
+            return Err(RevisionConflict(project.revision).into());
         }
         let before = project.current;
         let command = match &change {

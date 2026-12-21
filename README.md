@@ -37,7 +37,8 @@ private work directory. Media and work files must be regular files directly
 in their directory. Symlinks, hidden names, subpaths and overwriting an
 existing output are rejected. Directory selection and executable locations
 are trusted inputs supplied by the operator. Keep the work directory under
-your control during edits.
+your control during edits. Use a filesystem with hard links for the work
+directory so new outputs can be published without overwriting anything.
 
 ```sh
 mkdir -p work
@@ -84,7 +85,9 @@ and `redo show.clive.json 3` to step back and forward. A fresh apply clears
 redo history. Each change locks the work directory across Clive writers,
 checks the revision and source fingerprints, and atomically publishes a
 complete project. Dry runs report the proposed revision and diff without
-writing. Keep the project and source files to reproduce a cut. The optional
+writing. A stale revision returns `revision_conflict` and `current_revision`.
+Review `show` and reconcile changes before retrying.
+Keep the project and source files to reproduce a cut. The optional
 log and undo/redo stacks can be left out of a portable copy. To branch, save
 the `edit` object from `show` and apply it to a fresh project.
 
@@ -95,7 +98,8 @@ the `edit` object from `show` and apply it to a fresh project.
   later in that file for **both** picture and sound. Cuts and omissions
   round to the nearest frame relative to the program start. Sample
   positions round from absolute frame boundaries at 48 kHz. Ties round up.
-  Preview indices refer to output frames after omissions.
+  Preview indices refer to output frames after omissions. Validation checks
+  decoder availability and coverage through the rounded end of the edit.
 - Each shot has a unique ID and begins at `at_ms`. Start the first shot at
   `start_ms`. Omit up to 32 disjoint interior intervals, leaving at least
   one frame between them. Move any switches inside an omission to a kept
@@ -148,8 +152,8 @@ A killed process may leave an unpublished hidden temporary file.
 Run `scripts/check` after building media. `scripts/check media` prints
 release-mode timings for two synthetic 640 × 360 cameras, moving markers
 and independent 440 Hz and 880 Hz tones. The test decodes the export and
-preview to check source timing, shot boundaries, both sides of the split,
-microphone continuity and sample count. Timings are observational.
+two previews to check source offsets, seek accuracy, shot boundaries, both
+sides of the split, tone placement and sample count. Timings are observational.
 
 See [applications](apps/), [libraries](crates/), [security](SECURITY.md)
 and [contribution rules](CONTRIBUTING.md). Clive uses [Apache-2.0](LICENSE).

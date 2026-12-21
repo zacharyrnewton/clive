@@ -99,7 +99,12 @@ fn main() -> ExitCode {
                 .or(args.first())
                 .map(String::as_str)
                 .unwrap_or("usage");
+            let current = e.downcast_ref::<clive::RevisionConflict>().map(|c| c.0);
             let (code, next) = match op {
+                _ if current.is_some() => (
+                    "revision_conflict",
+                    "Run show and reconcile your edit with the current revision.",
+                ),
                 "apply" | "undo" | "redo" => (
                     "edit_failed",
                     "Check the edit and current revision with show.",
@@ -123,7 +128,7 @@ fn main() -> ExitCode {
             };
             eprintln!(
                 "{}",
-                json!({"error":e.to_string(),"operation":op,"code":code,"next":next,"retryable":false})
+                json!({"error":e.to_string(),"operation":op,"code":code,"next":next,"current_revision":current,"retryable":current.is_some()})
             );
             ExitCode::FAILURE
         }

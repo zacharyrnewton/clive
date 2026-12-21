@@ -61,8 +61,8 @@ fn workspaces_pin_directories_reject_links_and_publish_only_complete_new_files()
 fn edit() -> Edit {
     serde_json::from_value(json!({
         "size":[640,360],"rate":[30000,1001],"start_ms":1001,"end_ms":7007,
-        "omit_ms":[[3003,4004]],
-        "sources":{"a":{"file":"a.webm","gain_db":0},"b":{"file":"b.webm","gain_db":0}},
+        "omit_ms":[[3003,4004]],"fade_ms":25,
+        "sources":{"a":{"file":"a.webm","gain_db":0},"b":{"file":"b.webm","gain_db":0,"offset_ms":200}},
         "shots":[{"id":"one","at_ms":1001,"angle":"a"},{"id":"two","at_ms":2002,"angle":"b"},{"id":"both","at_ms":4004,"angle":"a","right":"b"}]
     })).unwrap()
 }
@@ -74,8 +74,11 @@ fn fractional_clocks_round_absolute_endpoints_without_drift() -> Result<()> {
     let frames = e.frames()?;
     assert_eq!(frames, 215_784 - 30);
     assert_eq!(e.samples(frames), 345_599_654 - 48_048);
-    assert_eq!(e.samples(1), 1602);
-    assert_eq!(e.samples(2), 3203);
+    for frame in [600, 26_973, 30_000, frames] {
+        let (millis, trim) = render::camera_seek(frame, e.rate);
+        assert!((1..60).contains(&trim));
+        assert_eq!(millis * 30, (frame - trim) * 1001);
+    }
     Ok(())
 }
 
@@ -87,7 +90,7 @@ fn invalid_edits_fail_before_decode() {
         ("master_db", json!(100)),
         ("omit_ms", json!([[1234, 1235]])),
         ("omit_ms", json!([[2000, 3000], [2500, 4000]])),
-        ("omit_ms", json!([[0, u64::MAX]])),
+        ("omit_ms", json!([[2500, u64::MAX]])),
         ("size", json!([642, 359])),
     ] {
         let mut val = serde_json::to_value(edit()).unwrap();
@@ -100,7 +103,6 @@ fn invalid_edits_fail_before_decode() {
         );
     }
     let mut e = edit();
-    e.shots[1].at_ms += 1;
     e.shots[1].id = e.shots[0].id.clone();
     assert!(e.frames().is_err());
     e.shots[1].id = "two".into();
@@ -129,6 +131,8 @@ impl Media {
                 "lavfi",
                 "-i",
                 &format!("sine=f={hz}:r=48000:d=8.008"),
+                "-af",
+                "volume=0:enable='between(t,4.4,4.8)'",
                 "-c:v",
                 "libvpx-vp9",
                 "-threads",
@@ -179,7 +183,7 @@ impl Media {
 
 #[test]
 #[ignore = "requires scripts/build-media"]
-fn multicam_benchmark() -> Result<()> {
+fn multicam_render_and_preview() -> Result<()> {
     let media = Media::bundled()?;
     let temp = Scratch::new();
     let dir = Directory::open(&temp.0)?;
@@ -187,6 +191,17 @@ fn multicam_benchmark() -> Result<()> {
     dir.create("b.webm", |out| media.fixture(out, 210, 880))?;
     let name = "test.clive.json";
     let apply = |e, revision, dry| media.change(&dir, &dir, name, revision, Change::Apply(e), dry);
+    let short = Edit {
+        rate: [2, 1],
+        end_ms: 7800,
+        ..edit()
+    };
+    assert!(
+        apply(short, 0, true)
+            .unwrap_err()
+            .to_string()
+            .contains("for b ends")
+    );
     apply(edit(), 0, true)?;
     assert!(!temp.0.join(name).exists());
     apply(edit(), 0, false)?;
@@ -197,7 +212,14 @@ fn multicam_benchmark() -> Result<()> {
     next.shots.swap(0, 1);
     next.shots[0].angle = "b".into();
     apply(next.clone(), 1, false)?;
-    assert!(apply(edit(), 1, false).is_err());
+    assert_eq!(
+        apply(edit(), 1, false)
+            .unwrap_err()
+            .downcast_ref::<RevisionConflict>()
+            .unwrap()
+            .0,
+        2
+    );
     media.change(&dir, &dir, name, 2, Change::Undo, false)?;
     assert_eq!(Project::load(&dir, name)?.edit(), &edit());
     media.change(&dir, &dir, name, 3, Change::Redo, false)?;
@@ -213,6 +235,7 @@ fn multicam_benchmark() -> Result<()> {
     for (file, preset, span) in [
         ("full.webm", Preset::CpuFallback, None),
         ("part.webm", Preset::Preview, Some([20, 85])),
+        ("seek.webm", Preset::Preview, Some([60, 77])),
     ] {
         let report = dir.create(file, |out| media.render(&project, &dir, out, preset, span))?;
         let [first, end] = span.unwrap_or([0, 150]);
@@ -220,6 +243,10 @@ fn multicam_benchmark() -> Result<()> {
         assert_eq!(video.len() as u64, (end - first) * 640 * 4);
         for (i, frame) in video.as_chunks::<{ 640 * 4 }>().0.iter().enumerate() {
             let index = first + i as u64;
+            if index == 0 {
+                assert!(frame.iter().all(|&x| x < 10));
+                continue;
+            }
             assert_eq!(
                 (
                     frame[if index < 60 { 0 } else { 319 }] > 170,
@@ -237,7 +264,8 @@ fn multicam_benchmark() -> Result<()> {
                 .position(|y| (95..=165).contains(y))
                 .unwrap();
             let expected = if index < 60 {
-                160 + 16 * (index + 30) % 240
+                let offset = if index >= 30 { 6 } else { 0 };
+                160 + 16 * (index + 30 + offset) % 240
             } else {
                 16 * (index + 60) % 240
             };
@@ -245,8 +273,10 @@ fn multicam_benchmark() -> Result<()> {
         }
         let audio = media.waveform(dir.read(file)?)?;
         assert!((audio.len() as i64 - ((end - first) * 8008 / 30) as i64).abs() <= 1);
-        for window in audio.as_chunks::<800>().0 {
-            for hz in [440., 880.] {
+        for (i, window) in audio.as_chunks::<800>().0.iter().enumerate() {
+            let output_ms = first * 1001 / 30 + i as u64 * 100;
+            let recording_ms = output_ms + 1001 + if output_ms >= 2002 { 1001 } else { 0 };
+            for (hz, offset_ms) in [(440., 0), (880., 200)] {
                 let mut c = 0.;
                 let mut s = 0.;
                 for (i, sample) in window.iter().enumerate() {
@@ -254,7 +284,11 @@ fn multicam_benchmark() -> Result<()> {
                     c += angle.cos() * f64::from(*sample);
                     s += angle.sin() * f64::from(*sample);
                 }
-                assert!(c.hypot(s) > 10., "missing {hz} Hz");
+                let source_ms = recording_ms + offset_ms;
+                let silent = source_ms >= 4430 && source_ms + 100 <= 4800;
+                if silent || source_ms + 100 <= 4400 || source_ms >= 4830 {
+                    assert_eq!(c.hypot(s) > 10., !silent, "{hz} Hz at {source_ms} ms");
+                }
             }
         }
         let qc = media.check(dir.read(file)?)?;

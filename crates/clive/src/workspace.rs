@@ -10,6 +10,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+/// A directory authorized by the caller, pinned across renames.
 pub struct Directory(File);
 
 impl Directory {
@@ -29,6 +30,7 @@ impl Directory {
         Ok(())
     }
 
+    /// Open a regular file directly in this directory without following symlinks.
     pub fn read(&self, name: &str) -> Result<File> {
         Self::check(name)?;
         let file = File::from(openat(
@@ -43,6 +45,7 @@ impl Directory {
         Ok(file)
     }
 
+    /// Publish only after the writer succeeds. Never replace an existing entry.
     pub fn create<T>(&self, name: &str, write: impl FnOnce(File) -> Result<T>) -> Result<T> {
         self.ensure_absent(name)?;
         self.publish(name, false, write)
@@ -56,17 +59,23 @@ impl Directory {
     ) -> Result<T> {
         Self::check(name)?;
         static ID: AtomicU64 = AtomicU64::new(0);
-        let temp = format!(
-            ".clive-{}-{}",
-            std::process::id(),
-            ID.fetch_add(1, Ordering::Relaxed)
-        );
-        let file = File::from(openat(
-            &self.0,
-            temp.as_str(),
-            OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_RDWR | OFlag::O_CLOEXEC,
-            Mode::S_IRUSR | Mode::S_IWUSR,
-        )?);
+        let (temp, file) = loop {
+            let temp = format!(
+                ".clive-{}-{}",
+                std::process::id(),
+                ID.fetch_add(1, Ordering::Relaxed)
+            );
+            match openat(
+                &self.0,
+                temp.as_str(),
+                OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_RDWR | OFlag::O_CLOEXEC,
+                Mode::S_IRUSR | Mode::S_IWUSR,
+            ) {
+                Ok(fd) => break (temp, File::from(fd)),
+                Err(nix::errno::Errno::EEXIST) => continue,
+                Err(e) => return Err(e.into()),
+            }
+        };
         let result = (|| {
             let data = write(file.try_clone()?)?;
             file.sync_all()?;
