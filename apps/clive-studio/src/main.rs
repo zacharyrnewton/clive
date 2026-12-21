@@ -15,7 +15,7 @@ const USAGE: &str = "clive-studio MEDIA_DIR WORK_DIR <command>
   render PROJECT preview|cpu-fallback OUT.webm [FIRST_FRAME END_FRAME]
   probe FILE
   levels FILE THRESHOLD_DB JOIN_MS
-  compare REFERENCE FILE MAX_LAG_MS
+  compare REFERENCE FILE RADIUS_MS [CENTER_MS]
   sync PROJECT EXPORT.webm
   check FILE
   frame FILE TIME_MS WIDTH OUT.png
@@ -69,7 +69,10 @@ fn execute(args: &[String]) -> Result<Value> {
         ("sync", [name, file]) => {
             return tools.sync(&Project::load(&dst, name)?, &src, dst.read(file)?);
         }
-        ("compare", [a, b, max]) => return tools.compare(src.read(a)?, src.read(b)?, max.parse()?),
+        ("compare", [a, b, radius, center @ ..]) if center.len() <= 1 => {
+            let center = center.first().map_or(Ok(0), |v| v.parse())?;
+            return tools.compare(src.read(a)?, src.read(b)?, radius.parse()?, center);
+        }
         ("frame", [file, start, width, out]) => dst.create(out, |o| {
             tools.frame(src.read(file)?, start.parse()?, width.parse()?, o)
         })?,
@@ -96,7 +99,7 @@ fn main() -> ExitCode {
         Err(e) => {
             let op = args
                 .get(2)
-                .or(args.first())
+                .or_else(|| args.first().filter(|s| *s == "doctor"))
                 .map(String::as_str)
                 .unwrap_or("usage");
             let current = e.downcast_ref::<clive::RevisionConflict>().map(|c| c.0);

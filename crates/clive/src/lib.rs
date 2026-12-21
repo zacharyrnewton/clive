@@ -113,7 +113,8 @@ impl Media {
         let entries = concat!(
             "format=duration,start_time,size,format_name:",
             "stream=index,codec_type,codec_name,width,height,pix_fmt,start_time,duration,",
-            "time_base,r_frame_rate,avg_frame_rate,sample_rate,channels,nb_frames,color_space,color_range"
+            "time_base,r_frame_rate,avg_frame_rate,sample_rate,channels,nb_frames,",
+            "color_space,color_range,color_transfer,color_primaries,sample_aspect_ratio"
         );
         let data = run(self.tool("ffprobe").stdin(source).args([
             "-v",

@@ -87,6 +87,12 @@ checks the revision and source fingerprints, and atomically publishes a
 complete project. Dry runs report the proposed revision and diff without
 writing. A stale revision returns `revision_conflict` and `current_revision`.
 Review `show` and reconcile changes before retrying.
+
+Clive hashes each new file. Edits and previews reuse a SHA-256 fingerprint
+when the device, inode, size, modification time and change time still match.
+Use a local filesystem with reliable timestamps. CPU exports and `sync`
+read and hash the selected originals again.
+
 Keep the project and source files to reproduce a cut. The optional
 log and undo/redo stacks can be left out of a portable copy. To branch, save
 the `edit` object from `show` and apply it to a fresh project.
@@ -119,11 +125,18 @@ the `edit` object from `show` and apply it to a fresh project.
 
 `levels` groups 20 ms RMS blocks above a dBFS threshold, joining gaps up
 to the final argument in ms. `compare` estimates lag on **shared** audio.
-A positive value means the second recording is later. `sync` compares the
-edited microphone signals to a complete export. Both sample a loud half
-second per minute at 8 kHz. Silence, repeated patterns and overlapping
-voices can give ambiguous correlations. These measurements cannot establish
-lip sync on their own. Inspect frames and preview the edit too.
+A positive value means the event is later in the second recording. For
+separately started cameras, find a shared cue with `levels` or a transcript.
+If it occurs about five seconds later in the second file, run
+`compare left.mp4 right.mp4 500 5000` to search within 500 ms of that
+estimate. The radius is 1–2000 ms and the signed estimate defaults to zero.
+The reported `lag_ms` includes the estimate. For example, a consistent 5044
+means use `offset_ms` of 5044 on the second source when the first uses zero.
+
+`sync` compares the edited microphone signals to a complete export. Both
+commands sample a loud half second per minute at 8 kHz. Silence, repeated
+patterns and overlapping voices can give ambiguous correlations. A zero
+lag in `sync` confirms mix timing only. Inspect frames and preview lip sync.
 
 `check` decodes the result, counting frames and audio samples and reporting
 EBU R128 measurements, black intervals and freezes. A title card can register
@@ -139,11 +152,15 @@ No models are downloaded by Clive.
 ### Current limits
 
 Use up to eight sources covering a common continuous interval. Use the first
-video and audio streams in each file. Use SDR and square pixels. Analysis
-buffers audio in memory and waveform commands accept up to two hours.
+video and audio streams in each file. Use SDR and square pixels. Clive
+rejects tagged HLG, PQ, BT.2020 primaries and non-square pixels. Inspect
+untagged footage visually. Waveform analysis buffers up to two hours per file.
 Transcript requests cover up to two hours each. Projects and edit inputs
-are capped at 16 MiB. Rendering is synchronous and decodes all active
-cameras, including omitted footage. Keep the process running. There is no
+are capped at 16 MiB including history. Branch before reaching this limit.
+Rendering runs in the foreground and decodes all active cameras, including
+omitted footage. Previews process audio from the start to preserve compressor
+state. On recordings with multi-second video gaps, a seek may miss a held
+frame. For those passages preview from the beginning. There is no
 persistent worker, automatic relinking, drift correction, GUI or MCP server.
 A killed process may leave an unpublished hidden temporary file.
 

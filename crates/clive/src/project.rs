@@ -6,6 +6,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{self, Seek},
+    os::unix::fs::MetadataExt,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -55,6 +56,28 @@ pub struct Edit {
 struct Snapshot {
     edit: Edit,
     sha256: BTreeMap<String, String>,
+    #[serde(default)]
+    stamps: BTreeMap<String, FileStamp>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct FileStamp {
+    device: u64,
+    inode: u64,
+    bytes: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+fn stamp(file: &File) -> io::Result<FileStamp> {
+    let m = file.metadata()?;
+    Ok(FileStamp {
+        device: m.dev(),
+        inode: m.ino(),
+        bytes: m.len(),
+        modified: (m.mtime(), m.mtime_nsec()),
+        changed: (m.ctime(), m.ctime_nsec()),
+    })
 }
 
 #[derive(Serialize, Deserialize)]
@@ -132,8 +155,10 @@ impl Edit {
         {
             return Err("use 1..120 fps, width divisible by four and even height".into());
         }
-        if !(-30.0..=18.0).contains(&self.master_db)
-            || self.end_ms <= self.start_ms
+        if !(-30.0..=18.0).contains(&self.master_db) {
+            return Err("master gain must be -30 to 18 dB".into());
+        }
+        if self.end_ms <= self.start_ms
             || self.end_ms > 86_400_000
             || self.fade_ms > (self.end_ms - self.start_ms) / 2
         {
@@ -223,6 +248,21 @@ impl Edit {
         spans
     }
 
+    pub(crate) fn audio_spans(&self, hz: u64) -> Vec<[u64; 2]> {
+        let samples = |f| round(f, hz * self.rate[1], self.rate[0]);
+        let mut timeline = 0;
+        self.spans()
+            .into_iter()
+            .map(|[from, to]| {
+                let before = samples(timeline);
+                timeline += to - from;
+                let length = samples(timeline) - before;
+                let end = (samples(from) + length).min(samples(to));
+                [end - length, end]
+            })
+            .collect()
+    }
+
     pub(crate) fn video(&self, id: &str) -> bool {
         self.shots
             .iter()
@@ -237,29 +277,61 @@ fn fingerprint(file: &mut File) -> Result<String> {
     Ok(format!("{:x}", hash.finalize()))
 }
 
+pub(crate) fn check_picture(stream: &Value, id: &str) -> Result<()> {
+    if matches!(
+        stream["color_transfer"].as_str(),
+        Some("arib-std-b67" | "smpte2084")
+    ) || stream["color_primaries"] == "bt2020"
+    {
+        return Err(format!("use SDR video for {id}, HDR and wide gamut need conversion").into());
+    }
+    if let Some(sar) = stream["sample_aspect_ratio"].as_str()
+        && !matches!(sar, "1:1" | "0:1" | "N/A")
+    {
+        return Err(format!("use square pixels for {id}, found {sar}").into());
+    }
+    Ok(())
+}
+
 impl Snapshot {
-    fn inspect(
-        &mut self,
-        media: &Media,
-        dir: &Directory,
-        previous: Option<&Snapshot>,
-    ) -> Result<()> {
+    fn new(edit: Edit) -> Self {
+        Self {
+            edit,
+            sha256: BTreeMap::new(),
+            stamps: BTreeMap::new(),
+        }
+    }
+
+    fn cached(&self, id: &str, stamp: &FileStamp) -> Option<&String> {
+        self.stamps.get(id).filter(|s| *s == stamp)?;
+        self.sha256.get(id)
+    }
+
+    fn inspect(&mut self, media: &Media, dir: &Directory, previous: &Snapshot) -> Result<()> {
         self.edit.frames()?;
         let codecs = media.decodable()?;
         let length = self.edit.samples(self.edit.frame(self.edit.end_ms)) as f64 / 48000.;
         for (id, s) in &self.edit.sources {
             let mut file = dir.read(&s.file)?;
-            let hash = fingerprint(&mut file)?;
-            let prior = previous.and_then(|p| {
-                p.edit
-                    .sources
-                    .iter()
-                    .find(|(_, v)| v.file == s.file)
-                    .and_then(|(k, _)| p.sha256.get(k))
-            });
-            if self.sha256.get(id).or(prior).is_some_and(|v| v != &hash) {
+            let identity = stamp(&file)?;
+            let prior = previous
+                .edit
+                .sources
+                .iter()
+                .find(|(_, v)| v.file == s.file)
+                .map(|(k, _)| k);
+            let hash = match prior.and_then(|k| previous.cached(k, &identity)) {
+                Some(saved) => saved.clone(),
+                None => fingerprint(&mut file)?,
+            };
+            let expected = self
+                .sha256
+                .get(id)
+                .or_else(|| prior.and_then(|k| previous.sha256.get(k)));
+            if expected.is_some_and(|v| v != &hash) || stamp(&file)? != identity {
                 return Err(format!("media changed for {id}, restore the original").into());
             }
+            self.stamps.insert(id.clone(), identity);
             let meta = media.probe(file)?;
             let streams = meta["streams"].as_array().ok_or("no streams")?;
             let seconds = |v: &Value| v.as_str()?.parse::<f64>().ok();
@@ -280,6 +352,9 @@ impl Snapshot {
                 let codec = stream["codec_name"].as_str().unwrap_or("unknown");
                 if !codecs.contains(codec) {
                     return Err(format!("no {kind} decoder for {codec} in source {id}").into());
+                }
+                if kind == "video" {
+                    check_picture(stream, id)?;
                 }
                 if s.still {
                     if !matches!(
@@ -339,8 +414,11 @@ impl Project {
         &self.current.edit
     }
 
-    pub(crate) fn original(&self, dir: &Directory, id: &str) -> Result<File> {
+    pub(crate) fn original(&self, dir: &Directory, id: &str, preview: bool) -> Result<File> {
         let mut file = dir.read(&self.edit().sources[id].file)?;
+        if preview && self.current.cached(id, &stamp(&file)?).is_some() {
+            return Ok(file);
+        }
         if self.current.sha256.get(id) != Some(&fingerprint(&mut file)?) {
             return Err(format!("restore original media for {id}").into());
         }
@@ -372,10 +450,7 @@ impl Media {
             Project {
                 version: 1,
                 revision: 0,
-                current: Snapshot {
-                    edit: edit.clone(),
-                    sha256: BTreeMap::new(),
-                },
+                current: Snapshot::new(edit.clone()),
                 undo: vec![],
                 redo: vec![],
                 log: vec![],
@@ -398,10 +473,7 @@ impl Media {
                 if expected != 0 {
                     project.undo.push(before.clone());
                 }
-                Snapshot {
-                    edit,
-                    sha256: BTreeMap::new(),
-                }
+                Snapshot::new(edit)
             }
             Change::Undo => {
                 project.redo.push(before.clone());
@@ -412,7 +484,7 @@ impl Media {
                 project.redo.pop().ok_or("nothing to redo")?
             }
         };
-        after.inspect(self, src, Some(&before))?;
+        after.inspect(self, src, &before)?;
         let old = &before.edit;
         let new = &after.edit;
         let diff = |a: &Edit, b: &Edit| {

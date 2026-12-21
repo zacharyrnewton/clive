@@ -90,16 +90,13 @@ fn splice(edit: &Edit, filters: &mut String) {
     if edit.omit_ms.is_empty() {
         return;
     }
-    let spans = edit.spans();
+    let spans = edit.audio_spans(48000);
     filters.push_str(&format!(",asplit={}", spans.len()));
     for i in 0..spans.len() {
         filters.push_str(&format!("[branch{i}]"));
     }
-    let mut timeline = 0;
-    for (i, &[from, to]) in spans.iter().enumerate() {
-        let start = edit.samples(from);
-        let length = edit.samples(timeline + to - from) - edit.samples(timeline);
-        let end = start + length;
+    for (i, &[start, end]) in spans.iter().enumerate() {
+        let length = end - start;
         let ramp = 240.min(length / 2);
         filters.push_str(&format!(
             ";[branch{i}]atrim=start_sample={start}:end_sample={end},asetpts=PTS-STARTPTS"
@@ -111,7 +108,6 @@ fn splice(edit: &Edit, filters: &mut String) {
             filters.push_str(&format!(",afade=out:ss={}:ns={ramp}", length - ramp));
         }
         filters.push_str(&format!("[part{i}]"));
-        timeline += to - from;
     }
     filters.push(';');
     for i in 0..spans.len() {
@@ -209,6 +205,12 @@ impl Media {
             &format!("{w}x{h}"),
             "-framerate",
             &format!("{n}/{d}"),
+            "-colorspace",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-color_primaries",
+            "bt709",
             "-i",
             "pipe:0",
         ]);
@@ -297,12 +299,6 @@ impl Media {
             quality,
             "-b:v",
             "0",
-            "-colorspace",
-            "bt709",
-            "-color_trc",
-            "bt709",
-            "-color_primaries",
-            "bt709",
             "-c:a",
             "libopus",
             "-b:a",
@@ -349,8 +345,18 @@ impl Media {
         let mut cameras = BTreeMap::new();
         let mut microphones = BTreeMap::new();
         for (id, s) in &edit.sources {
-            let original = project.original(src, id)?;
+            if s.gain_db.is_none() && !edit.video(id) {
+                continue;
+            }
+            let mut original = project.original(src, id, matches!(preset, Preset::Preview))?;
             if edit.video(id) {
+                let meta = self.probe(original.try_clone()?)?;
+                original.rewind()?;
+                let video = meta["streams"]
+                    .as_array()
+                    .and_then(|streams| streams.iter().find(|s| s["codec_type"] == "video"))
+                    .ok_or("missing video stream")?;
+                crate::project::check_picture(video, id)?;
                 let camera = if s.gain_db.is_some() {
                     let picture = src.read(&s.file)?;
                     let (a, b) = (original.metadata()?, picture.metadata()?);
@@ -384,7 +390,10 @@ impl Media {
             for frame in frames {
                 while next <= frame {
                     for (id, camera) in &mut cameras {
-                        camera.read().map_err(|e| format!("{id}: {e}"))?;
+                        if let Err(e) = camera.read() {
+                            let _ = child.kill();
+                            return Err(format!("{id}: {e}").into());
+                        }
                     }
                     next += 1;
                 }

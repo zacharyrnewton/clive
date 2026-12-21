@@ -79,28 +79,34 @@ fn fractional_clocks_round_absolute_endpoints_without_drift() -> Result<()> {
         assert!((1..60).contains(&trim));
         assert_eq!(millis * 30, (frame - trim) * 1001);
     }
+    e.end_ms = e.start_ms + 133;
+    e.shots.truncate(1);
+    e.omit_ms = vec![[e.start_ms + 67, e.start_ms + 100]];
+    assert_eq!(e.frames()?, 3);
+    assert_eq!(e.audio_spans(48000), [[0, 3203], [4804, 6406]]);
     Ok(())
 }
 
 #[test]
 fn invalid_edits_fail_before_decode() {
-    for (field, bad) in [
-        ("rate", json!([0, 0])),
-        ("end_ms", json!(u64::MAX)),
-        ("master_db", json!(100)),
-        ("omit_ms", json!([[1234, 1235]])),
-        ("omit_ms", json!([[2000, 3000], [2500, 4000]])),
-        ("omit_ms", json!([[2500, u64::MAX]])),
-        ("size", json!([642, 359])),
+    for (field, bad, reason) in [
+        ("rate", json!([0, 0]), "fps"),
+        ("end_ms", json!(u64::MAX), "source range"),
+        ("master_db", json!(100), "master"),
+        ("omit_ms", json!([[1234, 1235]]), "one frame"),
+        ("omit_ms", json!([[2100, 3000], [2500, 3900]]), "one frame"),
+        ("omit_ms", json!([[1800, 2200]]), "move shots"),
+        ("omit_ms", json!([[2500, u64::MAX]]), "interior"),
+        ("size", json!([642, 360]), "width"),
+        ("size", json!([640, 359]), "height"),
     ] {
         let mut val = serde_json::to_value(edit()).unwrap();
         val[field] = bad;
-        assert!(
-            serde_json::from_value::<Edit>(val)
-                .unwrap()
-                .frames()
-                .is_err()
-        );
+        let error = serde_json::from_value::<Edit>(val)
+            .unwrap()
+            .frames()
+            .unwrap_err();
+        assert!(error.to_string().contains(reason), "{field}: {error}");
     }
     let mut e = edit();
     e.shots[1].id = e.shots[0].id.clone();
@@ -111,7 +117,7 @@ fn invalid_edits_fail_before_decode() {
 }
 
 impl Media {
-    fn fixture(&self, output: File, luma: u8, hz: u32) -> Result<()> {
+    fn fixture(&self, output: File, luma: u8, hz: u32, transfer: &str, sar: u32) -> Result<()> {
         let mut process = self
             .tool("ffmpeg")
             .args([
@@ -125,6 +131,8 @@ impl Media {
                 "640x360",
                 "-framerate",
                 "30000/1001",
+                "-color_trc",
+                transfer,
                 "-i",
                 "pipe:0",
                 "-f",
@@ -133,6 +141,8 @@ impl Media {
                 &format!("sine=f={hz}:r=48000:d=8.008"),
                 "-af",
                 "volume=0:enable='between(t,4.4,4.8)'",
+                "-vf",
+                &format!("setsar={sar}"),
                 "-c:v",
                 "libvpx-vp9",
                 "-threads",
@@ -187,10 +197,20 @@ fn multicam_render_and_preview() -> Result<()> {
     let media = Media::bundled()?;
     let temp = Scratch::new();
     let dir = Directory::open(&temp.0)?;
-    dir.create("a.webm", |out| media.fixture(out, 50, 440))?;
-    dir.create("b.webm", |out| media.fixture(out, 210, 880))?;
+    dir.create("a.webm", |out| media.fixture(out, 50, 440, "bt709", 1))?;
+    dir.create("b.webm", |out| media.fixture(out, 210, 880, "bt709", 1))?;
     let name = "test.clive.json";
     let apply = |e, revision, dry| media.change(&dir, &dir, name, revision, Change::Apply(e), dry);
+    for (file, transfer, sar, reason) in [
+        ("hdr.webm", "arib-std-b67", 1, "SDR"),
+        ("wide.webm", "bt709", 2, "square pixels"),
+    ] {
+        dir.create(file, |out| media.fixture(out, 50, 440, transfer, sar))?;
+        let mut invalid = edit();
+        invalid.sources.get_mut("a").unwrap().file = file.into();
+        let error = apply(invalid, 0, true).unwrap_err();
+        assert!(error.to_string().contains(reason), "{file}: {error}");
+    }
     let short = Edit {
         rate: [2, 1],
         end_ms: 7800,
@@ -238,6 +258,10 @@ fn multicam_render_and_preview() -> Result<()> {
         ("seek.webm", Preset::Preview, Some([60, 77])),
     ] {
         let report = dir.create(file, |out| media.render(&project, &dir, out, preset, span))?;
+        let picture = &media.probe(dir.read(file)?)?["streams"][0];
+        for tag in ["color_space", "color_primaries", "color_transfer"] {
+            assert_eq!(picture[tag], "bt709", "{tag} in {file}");
+        }
         let [first, end] = span.unwrap_or([0, 150]);
         let video = media.luma(dir.read(file)?)?;
         assert_eq!(video.len() as u64, (end - first) * 640 * 4);
@@ -297,7 +321,7 @@ fn multicam_render_and_preview() -> Result<()> {
         println!("{file} {report} {qc}");
     }
     fs::write(temp.0.join("a.webm"), b"replacement")?;
-    assert!(project.original(&dir, "a").is_err());
+    assert!(project.original(&dir, "a", true).is_err());
     assert!(apply(edit(), 6, false).is_err());
     Ok(())
 }

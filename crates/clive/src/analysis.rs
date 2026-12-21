@@ -80,14 +80,20 @@ impl Media {
         )
     }
 
-    /// Measure shared audio lag. A positive lag means the other recording is later.
-    pub fn compare(&self, reference: File, other: File, max_ms: usize) -> Result<Value> {
-        if !(1..=2000).contains(&max_ms) {
-            return Err("lag search must be 1..2000 ms".into());
+    /// Search around an estimated offset. Positive lag means the other recording is later.
+    pub fn compare(
+        &self,
+        reference: File,
+        other: File,
+        radius_ms: usize,
+        center_ms: i64,
+    ) -> Result<Value> {
+        if !(1..=2000).contains(&radius_ms) || center_ms.unsigned_abs() > 7_200_000 {
+            return Err("use a 1..2000 ms radius and a center within two hours of zero".into());
         }
         let a = self.waveform(reference)?;
         let b = self.waveform(other)?;
-        Ok(json!(alignment(&a, &b, max_ms)))
+        Ok(json!(alignment(&a, &b, radius_ms, center_ms)))
     }
 
     /// Compare each edited microphone to a complete export at sampled positions.
@@ -100,16 +106,19 @@ impl Media {
             if source.gain_db.is_none() {
                 continue;
             }
-            let audio = self.waveform(project.original(media, id)?)?;
+            let audio = self.waveform(project.original(media, id, false)?)?;
             let start =
                 edit.start_ms.checked_add_signed(source.offset_ms).unwrap() as usize * HZ / 1000;
             let mut reference = Vec::new();
-            for [from, to] in edit.spans() {
-                let first = start + (edit.samples(from) / 6) as usize;
-                let last = start + (edit.samples(to) / 6) as usize;
+            for [from, to] in edit.audio_spans(HZ as u64) {
+                let first = start + from as usize;
+                let mut last = start + to as usize;
+                if last == audio.len() + 1 {
+                    last -= 1;
+                }
                 reference.extend_from_slice(audio.get(first..last).ok_or("microphone ends early")?);
             }
-            tracks.insert(id.clone(), json!(alignment(&reference, &mix, 100)));
+            tracks.insert(id.clone(), json!(alignment(&reference, &mix, 100, 0)));
         }
         Ok(
             json!({"microphones":tracks,"expected_samples_48k":expected,"decoded_samples_8k":mix.len()}),
@@ -209,11 +218,13 @@ fn correlation(a: &[f32], b: &[f32]) -> f64 {
     xy / (xx * yy).sqrt().max(1e-10)
 }
 
-fn alignment(a: &[f32], b: &[f32], max_ms: usize) -> Vec<Value> {
-    let radius = max_ms * HZ / 1000;
-    let end = a.len().min(b.len()).saturating_sub(radius);
+fn alignment(a: &[f32], b: &[f32], radius_ms: usize, center_ms: i64) -> Vec<Value> {
+    let radius = radius_ms * HZ / 1000;
+    let shift = (center_ms * HZ as i64 / 1000) as isize;
+    let first = (-shift).max(0) as usize;
+    let end = a.len().min(b.len().saturating_add_signed(-shift));
     let mut result = vec![];
-    for start in (radius..end).step_by(HZ * 60) {
+    for start in (first..end).step_by(HZ * 60) {
         let stop = (start + HZ * 60).min(end);
         let Some((i, block)) = a[start..stop]
             .as_chunks::<{ HZ / 2 }>()
@@ -228,7 +239,9 @@ fn alignment(a: &[f32], b: &[f32], max_ms: usize) -> Vec<Value> {
         if rms(block) < 1e-5 {
             continue;
         }
-        let (offset, score) = (at - radius..=at + radius)
+        let center = at.checked_add_signed(shift).unwrap();
+        let last = (center + radius).min(b.len() - block.len());
+        let (offset, score) = (center.saturating_sub(radius)..=last)
             .map(|n| (n, correlation(block, &b[n..n + block.len()])))
             .max_by(|a, b| a.1.total_cmp(&b.1))
             .unwrap();
@@ -244,17 +257,19 @@ mod tests {
     #[test]
     fn estimates_offset_at_both_ends_and_skips_silence() {
         let mut a = vec![0.; HZ * 62];
-        let mut b = a.clone();
-        assert!(alignment(&a, &b, 100).is_empty());
+        let mut b = vec![0.; HZ * 67];
+        assert!(alignment(&a, &b, 100, 0).is_empty());
         for i in [HZ, 61 * HZ] {
             a[i] = 1.;
-            b[i + 352] = 0.7;
+            b[i + 5 * HZ + 352] = 0.7;
         }
-        let results = alignment(&a, &b, 100);
-        assert_eq!(results.len(), 2);
-        for sample in results {
-            assert_eq!(sample["lag_ms"], 44.);
-            assert_eq!(sample["correlation"], 1.);
+        for (reference, other, sign) in [(&a, &b, 1), (&b, &a, -1)] {
+            let results = alignment(reference, other, 100, sign * 5000);
+            assert_eq!(results.len(), 2);
+            for sample in results {
+                assert_eq!(sample["lag_ms"], (sign * 5044) as f64);
+                assert_eq!(sample["correlation"], 1.);
+            }
         }
     }
 }
