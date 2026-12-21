@@ -78,17 +78,28 @@ impl Directory {
                 Err(e) => return Err(e.into()),
             }
         };
+        let link = |to: &str| linkat(&self.0, temp.as_str(), &self.0, to, AtFlags::empty());
+        let unlink = |path: &str| unlinkat(&self.0, path, UnlinkatFlags::NoRemoveDir);
         let result = (|| {
+            if !replace {
+                let probe = format!("{temp}.link");
+                link(&probe)
+                    .map_err(|e| format!("cannot create hard links in work directory: {e}"))?;
+                unlink(&probe)?;
+            }
             let data = write(file.try_clone()?)?;
             file.sync_all()?;
             if replace {
                 renameat(&self.0, temp.as_str(), &self.0, name)?;
             } else {
-                linkat(&self.0, temp.as_str(), &self.0, name, AtFlags::empty())?;
+                link(name)?;
             }
             Ok(data)
         })();
-        let _ = unlinkat(&self.0, temp.as_str(), UnlinkatFlags::NoRemoveDir);
+        let _ = unlink(&temp);
+        if result.is_ok() {
+            let _ = self.0.sync_all();
+        }
         result
     }
 

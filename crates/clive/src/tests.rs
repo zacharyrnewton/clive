@@ -112,10 +112,15 @@ fn invalid_edits_fail_before_decode() {
     }
     let mut e = edit();
     e.shots[1].id = e.shots[0].id.clone();
-    assert!(e.frames().is_err());
+    assert!(
+        e.frames()
+            .unwrap_err()
+            .to_string()
+            .contains("invalid shot ID")
+    );
     e.shots[1].id = "one".into();
     e.shots[1].at_ms = 1007;
-    assert!(e.frames().is_err());
+    assert!(e.frames().unwrap_err().to_string().contains("collapsed"));
 }
 
 impl Media {
@@ -142,7 +147,7 @@ impl Media {
                 "-i",
                 &format!("sine=f={hz}:r=48000:d=8.008"),
                 "-af",
-                "volume=0:enable='between(t,4.4,4.8)'",
+                "volume=0:enable='between(t,4.4,4.8)',volume=4:enable='between(t,2.28,2.32)'",
                 "-vf",
                 &format!("scale=1280:720:flags=neighbor,setsar={sar}"),
                 "-c:v",
@@ -231,18 +236,18 @@ fn multicam_render_and_preview() -> Result<()> {
             .to_string()
             .contains("for b ends")
     );
-    apply(edit(), 0, true)?;
+    let mut zero = edit();
+    zero.start_ms = 0;
+    zero.shots[0].at_ms = 0;
+    apply(zero, 0, true)?;
     assert!(!temp.0.join(name).exists());
     apply(edit(), 0, false)?;
-    let mut next = edit();
-    next.shots.swap(0, 1);
-    assert!(apply(next.clone(), 1, false).is_err());
     assert!(
         apply(edit(), 0, false)
             .unwrap_err()
             .is::<RevisionConflict>()
     );
-    next.shots.swap(0, 1);
+    let mut next = edit();
     next.shots[0].angle = "b".into();
     apply(next.clone(), 1, false)?;
     assert_eq!(
@@ -356,10 +361,13 @@ fn multicam_render_and_preview() -> Result<()> {
     let sync = media.sync(&project, &dir, dir.read("full.webm")?)?;
     assert_eq!(sync["decoded_samples_8k"], 40040);
     for mic in ["a", "b"] {
-        assert!(sync["microphones"][mic][0]["correlation"].as_f64().unwrap() > 0.5);
+        let cue = &sync["microphones"][mic][0];
+        assert!(cue["correlation"].as_f64().unwrap() > 0.5, "{mic}: {cue}");
+        assert!(cue["lag_ms"].as_f64().unwrap().abs() <= 1.5, "{mic}: {cue}");
     }
     fs::write(temp.0.join("a.webm"), b"replacement")?;
     assert!(project.original(&dir, "a", true).is_err());
-    assert!(apply(edit(), 6, false).is_err());
+    let error = apply(edit(), 6, false).unwrap_err();
+    assert!(error.to_string().contains("media changed for a"), "{error}");
     Ok(())
 }

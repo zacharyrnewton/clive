@@ -19,6 +19,7 @@ use std::{
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+/// Local inspection and editing operations backed by a verified media bundle.
 pub struct Media {
     root: PathBuf,
 }

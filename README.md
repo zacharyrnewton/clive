@@ -39,6 +39,7 @@ existing output are rejected. Directory selection and executable locations
 are trusted inputs supplied by the operator. Keep the work directory under
 your control during edits. Use a filesystem with hard links for the work
 directory so new outputs can be published without overwriting anything.
+Clive checks hard-link support before starting an encode.
 
 ```sh
 mkdir -p work
@@ -108,8 +109,11 @@ the `edit` object from `show` and apply it to a fresh project.
   positions round from absolute frame boundaries at 48 kHz. Ties round up.
   Preview indices refer to output frames after omissions. Validation checks
   decoder availability and reported coverage through the rounded end of
-  the edit. When a stream has no duration, as in many Matroska files,
-  Clive uses the container duration. A short stream may fail during render.
+  the edit. A stream may start later than its container. For example, if
+  video begins 7 ms late and its offset is zero, set `start_ms` and the
+  first shot to at least 7 ms. When a stream has no duration, as in many
+  Matroska files, Clive uses the container duration. A short stream may
+  fail during render.
 - Each shot has a unique ID and begins at `at_ms`. Start the first shot at
   `start_ms`. Omit up to 32 disjoint interior intervals, leaving at least
   one frame between them. Move any switches inside an omission to a kept
@@ -118,12 +122,13 @@ the `edit` object from `show` and apply it to a fresh project.
   left. `center_pct` sets the horizontal crop center from 25 to 75, default
   50. Use `"still": true` for an opaque PNG or JPEG title. Picture scales
   to fit the canvas. Use even heights and widths divisible by four.
-- Only sources with `gain_db` enter the mono mix. Route shared audio once.
+- Only sources with `gain_db` enter the mix. Clive combines all channels
+  of each selected audio stream into mono. Route shared audio once.
   Each mic gets a 70 Hz high pass, gain and speech compression. Adjust
   `master_db` before the peak limiter. `fade_ms` fades picture and sound
   at the outer edges. Inspect loudness and true peaks after encoding.
 - Both presets use software VP9 and Opus. Preview caps width at 640.
-  `cpu-fallback` preserves the canvas size. No silent preset substitution.
+  `cpu-fallback` preserves the canvas size. Neither preset copies source chapters.
 
 ### Evidence
 
@@ -182,8 +187,8 @@ Run `scripts/check` after building media. `scripts/check media` prints
 release-mode timings for two synthetic 1280 × 720 cameras, moving markers
 and independent 440 Hz and 880 Hz tones. The test decodes the export and
 two previews to check source offsets, seek accuracy, shot boundaries, both
-sides of the split, chroma values, tone placement and sample count. Timings
-are observational.
+sides of the split, chroma values, tone placement, microphone lag and
+sample count. Timings are observational.
 
 See [applications](apps/), [libraries](crates/), [security](SECURITY.md)
 and [contribution rules](CONTRIBUTING.md). Clive uses [Apache-2.0](LICENSE).

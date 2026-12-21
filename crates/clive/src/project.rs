@@ -16,6 +16,7 @@ pub struct Source {
     /// Positive offsets read later in this file for both picture and sound.
     #[serde(default)]
     pub offset_ms: i64,
+    /// Set to mix the first audio stream into mono. None excludes this source's sound.
     #[serde(default)]
     pub gain_db: Option<f64>,
     #[serde(default)]
@@ -24,6 +25,7 @@ pub struct Source {
     pub still: bool,
 }
 
+/// A picture switch on the shared source clock. With a right angle, the primary angle is on the left.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Shot {
@@ -96,6 +98,7 @@ pub struct Project {
     log: Vec<Batch>,
 }
 
+/// One revision transition with the resulting shot count and change in program length.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Batch {
@@ -106,6 +109,7 @@ pub struct Batch {
     pub shots: usize,
 }
 
+/// Replace the complete edit or restore a saved edit as a new revision.
 pub enum Change {
     Apply(Edit),
     Undo,
@@ -128,6 +132,7 @@ pub(crate) fn round(value: u64, n: u64, d: u64) -> u64 {
 }
 
 impl Edit {
+    /// Parse an edit from the work directory. Use [Self::frames] to validate timing and routing.
     pub fn load(work: &Directory, name: &str) -> Result<Self> {
         let input = work.read(name)?;
         if input.metadata()?.len() > 16 * 1024 * 1024 {
@@ -398,6 +403,7 @@ impl Snapshot {
 }
 
 impl Project {
+    /// Validate the saved edit and fingerprint keys without opening any media.
     pub fn load(work: &Directory, name: &str) -> Result<Self> {
         let file = work.read(name)?;
         if file.metadata()?.len() > 16 * 1024 * 1024 {

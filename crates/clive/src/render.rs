@@ -10,6 +10,7 @@ use std::{
     time::Instant,
 };
 
+/// Both presets encode VP9 and Opus. Preview limits the picture width to 640 pixels.
 #[derive(Clone, Copy, Debug)]
 pub enum Preset {
     Preview,
@@ -282,6 +283,8 @@ impl Media {
             "-map",
             "[mix]",
             "-map_metadata",
+            "-1",
+            "-map_chapters",
             "-1",
             "-c:v",
             "libvpx-vp9",
