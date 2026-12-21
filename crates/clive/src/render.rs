@@ -1,4 +1,4 @@
-use crate::{Directory, Edit, Media, Project, Result, Source};
+use crate::{Directory, Edit, Media, Project, Result};
 use command_fds::{CommandFdExt, FdMapping};
 use serde_json::{Value, json};
 use std::{
@@ -117,12 +117,14 @@ fn splice(edit: &Edit, filters: &mut String) {
 }
 
 impl Media {
-    fn camera(&self, file: File, source: &Source, edit: &Edit, range: &Range) -> Result<Camera> {
+    fn camera(&self, mut file: File, id: &str, edit: &Edit, range: &Range) -> Result<Camera> {
+        let source = &edit.sources[id];
+        let matrix = self.input_matrix(&mut file, Some(id))?;
         let [w, h] = edit.size;
         let [n, d] = edit.rate;
         let center = source.center_pct.unwrap_or(50);
         let scale = format!(
-            "scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2:out_color_matrix=bt709:out_range=tv,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p"
+            "scale={w}:{h}{matrix}:force_original_aspect_ratio=decrease:force_divisible_by=2:out_color_matrix=bt709:out_range=tv,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p"
         );
         let mut camera = Camera {
             decoder: None,
@@ -348,15 +350,8 @@ impl Media {
             if s.gain_db.is_none() && !edit.video(id) {
                 continue;
             }
-            let mut original = project.original(src, id, matches!(preset, Preset::Preview))?;
+            let original = project.original(src, id, matches!(preset, Preset::Preview))?;
             if edit.video(id) {
-                let meta = self.probe(original.try_clone()?)?;
-                original.rewind()?;
-                let video = meta["streams"]
-                    .as_array()
-                    .and_then(|streams| streams.iter().find(|s| s["codec_type"] == "video"))
-                    .ok_or("missing video stream")?;
-                crate::project::check_picture(video, id)?;
                 let camera = if s.gain_db.is_some() {
                     let picture = src.read(&s.file)?;
                     let (a, b) = (original.metadata()?, picture.metadata()?);
@@ -368,7 +363,7 @@ impl Media {
                 } else {
                     original
                 };
-                cameras.insert(id, self.camera(camera, s, edit, &decode)?);
+                cameras.insert(id, self.camera(camera, id, edit, &decode)?);
             } else if s.gain_db.is_some() {
                 microphones.insert(id, original);
             }

@@ -12,7 +12,7 @@ use std::{
     collections::BTreeSet,
     env,
     fs::File,
-    io::Write,
+    io::{Seek, Write},
     path::PathBuf,
     process::{Command, Stdio},
 };
@@ -131,17 +131,24 @@ impl Media {
     }
 
     /// Write one PNG at or after the requested source time.
-    pub fn frame(&self, source: File, start_ms: u64, width: u32, mut output: File) -> Result<()> {
+    pub fn frame(
+        &self,
+        mut source: File,
+        start_ms: u64,
+        width: u32,
+        mut output: File,
+    ) -> Result<()> {
         if !(16..=4096).contains(&width) {
             return Err("frame width must be 16..4096".into());
         }
+        let matrix = self.input_matrix(&mut source, None)?;
         let bytes = run(self.decode(source, start_ms).args([
             "-map",
             "0:v:0",
             "-frames:v",
             "1",
             "-vf",
-            &format!("scale={width}:-2"),
+            &format!("scale={width}:-2{matrix}"),
             "-c:v",
             "png",
             "-f",
@@ -153,6 +160,33 @@ impl Media {
         }
         output.write_all(&bytes)?;
         Ok(())
+    }
+
+    fn input_matrix(&self, source: &mut File, camera: Option<&str>) -> Result<&'static str> {
+        let meta = self.probe(source.try_clone()?)?;
+        source.rewind()?;
+        let video = meta["streams"]
+            .as_array()
+            .and_then(|streams| streams.iter().find(|s| s["codec_type"] == "video"))
+            .ok_or("missing video stream")?;
+        if let Some(id) = camera {
+            project::check_picture(video, id)?;
+        }
+        let hd = video["width"].as_u64().unwrap_or(0) >= 1280
+            || video["height"].as_u64().unwrap_or(0) >= 720;
+        Ok(
+            if hd
+                && video["color_space"].is_null()
+                && video["codec_name"] != "mjpeg"
+                && video["pix_fmt"]
+                    .as_str()
+                    .is_some_and(|p| p.starts_with("yuv"))
+            {
+                ":in_color_matrix=bt709"
+            } else {
+                ""
+            },
+        )
     }
 
     /// Write an offline SRT transcript with times relative to the requested excerpt.
@@ -208,7 +242,7 @@ impl Media {
         let writer = std::thread::spawn(move || input.write_all(&wav));
         let result = child.wait_with_output()?;
         let sent = writer.join().map_err(|_| "speech input thread failed")?;
-        if !result.status.success() || result.stdout.is_empty() {
+        if !result.status.success() {
             return Err(format!(
                 "speech analysis failed: {}",
                 String::from_utf8_lossy(&result.stderr)
@@ -216,6 +250,9 @@ impl Media {
             .into());
         }
         sent?;
+        if result.stdout.is_empty() {
+            return Err("no speech cues returned for this excerpt".into());
+        }
         let mut lines = std::str::from_utf8(&result.stdout)?.lines();
         if lines.next() != Some("1") || !lines.next().is_some_and(|l| l.contains(" --> ")) {
             return Err("expected a numbered SRT cue from whisper-cli".into());

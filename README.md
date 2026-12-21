@@ -162,8 +162,11 @@ audio is unsupported.
 
 Use up to eight sources covering a common continuous interval. Use the first
 video and audio streams in each file. Use SDR and square pixels. Clive
-rejects tagged HLG, PQ, BT.2020 primaries and non-square pixels. Inspect
-untagged footage visually. Waveform analysis buffers up to two hours per file.
+rejects tagged HLG, PQ, BT.2020 primaries and non-square pixels. When a YUV
+video has no matrix tag, frame extraction and rendering assume BT.709 at
+1280 pixels wide or 720 lines and above. Smaller untagged video and JPEGs
+use the decoder's BT.601 default. Inspect untagged footage visually.
+Waveform analysis buffers up to two hours per file.
 Transcript requests cover up to two hours each. Projects and edit inputs
 are capped at 16 MiB including history. Branch before reaching this limit.
 Rendering runs in the foreground and decodes all active cameras, including
@@ -176,10 +179,11 @@ A killed process may leave an unpublished hidden temporary file.
 ## Development
 
 Run `scripts/check` after building media. `scripts/check media` prints
-release-mode timings for two synthetic 640 × 360 cameras, moving markers
+release-mode timings for two synthetic 1280 × 720 cameras, moving markers
 and independent 440 Hz and 880 Hz tones. The test decodes the export and
 two previews to check source offsets, seek accuracy, shot boundaries, both
-sides of the split, tone placement and sample count. Timings are observational.
+sides of the split, chroma values, tone placement and sample count. Timings
+are observational.
 
 See [applications](apps/), [libraries](crates/), [security](SECURITY.md)
 and [contribution rules](CONTRIBUTING.md). Clive uses [Apache-2.0](LICENSE).

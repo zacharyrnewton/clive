@@ -309,6 +309,13 @@ impl Snapshot {
         self.sha256.get(id)
     }
 
+    fn check_fingerprints(&self) -> Result<()> {
+        if self.edit.sources.keys().ne(self.sha256.keys()) {
+            return Err("missing or unexpected source fingerprints".into());
+        }
+        Ok(())
+    }
+
     fn inspect(&mut self, media: &Media, dir: &Directory, previous: &Snapshot) -> Result<()> {
         self.edit.frames()?;
         let codecs = media.decodable()?;
@@ -401,14 +408,7 @@ impl Project {
             return Err("unsupported project version or revision".into());
         }
         project.edit().frames()?;
-        if project
-            .edit()
-            .sources
-            .keys()
-            .ne(project.current.sha256.keys())
-        {
-            return Err("missing or unexpected source fingerprints".into());
-        }
+        project.current.check_fingerprints()?;
         Ok(project)
     }
 
@@ -468,28 +468,27 @@ impl Media {
             return Err(RevisionConflict(project.revision).into());
         }
         let before = project.current;
-        let command = match &change {
-            Change::Apply(_) => "apply",
-            Change::Undo => "undo",
-            Change::Redo => "redo",
-        };
-        let mut after = match change {
+        let restoring = matches!(change, Change::Undo | Change::Redo);
+        let (command, mut after) = match change {
             Change::Apply(edit) => {
                 project.redo.clear();
                 if expected != 0 {
                     project.undo.push(before.clone());
                 }
-                Snapshot::new(edit)
+                ("apply", Snapshot::new(edit))
             }
             Change::Undo => {
                 project.redo.push(before.clone());
-                project.undo.pop().ok_or("nothing to undo")?
+                ("undo", project.undo.pop().ok_or("nothing to undo")?)
             }
             Change::Redo => {
                 project.undo.push(before.clone());
-                project.redo.pop().ok_or("nothing to redo")?
+                ("redo", project.redo.pop().ok_or("nothing to redo")?)
             }
         };
+        if restoring {
+            after.check_fingerprints()?;
+        }
         after.inspect(self, src, &before)?;
         let old = &before.edit;
         let new = &after.edit;

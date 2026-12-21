@@ -144,7 +144,7 @@ impl Media {
                 "-af",
                 "volume=0:enable='between(t,4.4,4.8)'",
                 "-vf",
-                &format!("setsar={sar}"),
+                &format!("scale=1280:720:flags=neighbor,setsar={sar}"),
                 "-c:v",
                 "libvpx-vp9",
                 "-threads",
@@ -164,6 +164,8 @@ impl Media {
             .spawn()?;
         let mut pipe = process.stdin.take().unwrap();
         let mut pixels = vec![128; 640 * 360 * 3 / 2];
+        pixels[640 * 360..640 * 360 * 5 / 4].fill(90);
+        pixels[640 * 360 * 5 / 4..].fill(200);
         for i in 0..240 {
             pixels[..640 * 360].fill(luma);
             let x = 160 + (16 * i) % 240;
@@ -177,13 +179,13 @@ impl Media {
         Ok(())
     }
 
-    fn luma(&self, file: File) -> Result<Vec<u8>> {
+    fn strip(&self, file: File) -> Result<Vec<u8>> {
         run(self.decode(file, 0).args([
             "-an",
             "-vf",
             "crop=640:4:0:180",
             "-pix_fmt",
-            "gray",
+            "yuv420p",
             "-fps_mode",
             "passthrough",
             "-f",
@@ -263,6 +265,16 @@ fn multicam_render_and_preview() -> Result<()> {
             .is_err()
     );
     let project = Project::load(&dir, name)?;
+    let mut damaged = serde_json::to_value(&project)?;
+    damaged["undo"][0]["sha256"]["extra"] = json!("stale");
+    let copy = "damaged.clive.json";
+    dir.create(copy, |out| Ok(serde_json::to_writer(out, &damaged)?))?;
+    assert!(
+        media
+            .change(&dir, &dir, copy, 6, Change::Undo, false)
+            .is_err()
+    );
+    assert_eq!(Project::load(&dir, copy)?.revision, 6);
     for (file, preset, span) in [
         ("full.webm", Preset::CpuFallback, None),
         ("part.webm", Preset::Preview, Some([20, 85])),
@@ -274,13 +286,21 @@ fn multicam_render_and_preview() -> Result<()> {
             assert_eq!(picture[tag], "bt709", "{tag} in {file}");
         }
         let [first, end] = span.unwrap_or([0, 150]);
-        let video = media.luma(dir.read(file)?)?;
-        assert_eq!(video.len() as u64, (end - first) * 640 * 4);
-        for (i, frame) in video.as_chunks::<{ 640 * 4 }>().0.iter().enumerate() {
+        let video = media.strip(dir.read(file)?)?;
+        const STRIP: usize = 640 * 4 * 3 / 2;
+        assert_eq!(video.len() as u64, (end - first) * STRIP as u64);
+        for (i, frame) in video.as_chunks::<STRIP>().0.iter().enumerate() {
             let index = first + i as u64;
             if index == 0 {
-                assert!(frame.iter().all(|&x| x < 10));
+                assert!(frame[..640 * 4].iter().all(|&x| x < 20));
                 continue;
+            }
+            if index >= 10 {
+                let (u, v) = (frame[640 * 4], frame[640 * 5]);
+                assert!(
+                    u.abs_diff(90) <= 3 && v.abs_diff(200) <= 3,
+                    "frame {index} chroma {u} {v}"
+                );
             }
             assert_eq!(
                 (
