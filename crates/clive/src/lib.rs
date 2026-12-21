@@ -3,7 +3,7 @@ mod project;
 mod render;
 mod workspace;
 
-pub use project::{Change, Edit, Project, RevisionConflict, Shot, Source};
+pub use project::{Batch, Change, Edit, Project, RevisionConflict, Shot, Source};
 pub use render::Preset;
 pub use workspace::Directory;
 
@@ -171,6 +171,14 @@ impl Media {
                 .ok_or("set CLIVE_SPEECH to your local whisper-cli and small.en.bin directory")?,
         )
         .canonicalize()?;
+        let speech = dir.join("whisper-cli");
+        let version = run(Command::new(&speech).arg("--version"))?;
+        if !matches!(
+            std::str::from_utf8(&version)?.trim(),
+            "whisper.cpp version: 1.9.6" | "whisper.cpp version: 1.9.6-dev"
+        ) {
+            return Err("use whisper.cpp 1.9.6 for SRT output on stdout".into());
+        }
         let wav = run(self.decode(source, start_ms).args([
             "-t",
             &format!("{duration_ms}ms"),
@@ -186,7 +194,7 @@ impl Media {
             "wav",
             "pipe:1",
         ]))?;
-        let mut child = Command::new(dir.join("whisper-cli"))
+        let mut child = Command::new(speech)
             .arg("-m")
             .arg(dir.join("small.en.bin"))
             .args([
@@ -208,6 +216,10 @@ impl Media {
             .into());
         }
         sent?;
+        let mut lines = std::str::from_utf8(&result.stdout)?.lines();
+        if lines.next() != Some("1") || !lines.next().is_some_and(|l| l.contains(" --> ")) {
+            return Err("expected a numbered SRT cue from whisper-cli".into());
+        }
         output.write_all(&result.stdout)?;
         Ok(())
     }

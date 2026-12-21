@@ -86,7 +86,9 @@ redo history. Each change locks the work directory across Clive writers,
 checks the revision and source fingerprints, and atomically publishes a
 complete project. Dry runs report the proposed revision and diff without
 writing. A stale revision returns `revision_conflict` and `current_revision`.
-Review `show` and reconcile changes before retrying.
+Review `show` and reconcile changes before retrying. Its `log` lists the
+saved batches in order with the revision pair, command, duration change
+and resulting shot count.
 
 Clive hashes each new file. Edits and previews reuse a SHA-256 fingerprint
 when the device, inode, size, modification time and change time still match.
@@ -105,7 +107,9 @@ the `edit` object from `show` and apply it to a fresh project.
   round to the nearest frame relative to the program start. Sample
   positions round from absolute frame boundaries at 48 kHz. Ties round up.
   Preview indices refer to output frames after omissions. Validation checks
-  decoder availability and coverage through the rounded end of the edit.
+  decoder availability and reported coverage through the rounded end of
+  the edit. When a stream has no duration, as in many Matroska files,
+  Clive uses the container duration. A short stream may fail during render.
 - Each shot has a unique ID and begins at `at_ms`. Start the first shot at
   `start_ms`. Omit up to 32 disjoint interior intervals, leaving at least
   one frame between them. Move any switches inside an omission to a kept
@@ -150,6 +154,11 @@ SRT times are relative to the excerpt. Review text against the recording.
 No models are downloaded by Clive.
 
 ### Current limits
+
+The build reads MP4/MOV, Matroska/WebM, WAV, MP3, PNG and JPEG. Video decoders
+include H.264, HEVC, VP8 and VP9. Audio decoders include AAC, MP3, Opus and
+little-endian PCM (16/24-bit integer or 32-bit float). Big-endian camera
+audio is unsupported.
 
 Use up to eight sources covering a common continuous interval. Use the first
 video and audio streams in each file. Use SDR and square pixels. Clive

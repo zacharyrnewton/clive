@@ -62,8 +62,10 @@ fn edit() -> Edit {
     serde_json::from_value(json!({
         "size":[640,360],"rate":[30000,1001],"start_ms":1001,"end_ms":7007,
         "omit_ms":[[3003,4004]],"fade_ms":25,
-        "sources":{"a":{"file":"a.webm","gain_db":0},"b":{"file":"b.webm","gain_db":0,"offset_ms":200}},
-        "shots":[{"id":"one","at_ms":1001,"angle":"a"},{"id":"two","at_ms":2002,"angle":"b"},{"id":"both","at_ms":4004,"angle":"a","right":"b"}]
+        "sources":{"a":{"file":"a.webm","gain_db":0},"b":{"file":"b.webm","gain_db":0,"offset_ms":200},
+                   "title":{"file":"title.png","still":true}},
+        "shots":[{"id":"intro","at_ms":1001,"angle":"title"},{"id":"one","at_ms":1335,"angle":"a"},
+                 {"id":"two","at_ms":2002,"angle":"b"},{"id":"both","at_ms":4004,"angle":"a","right":"b"}]
     })).unwrap()
 }
 
@@ -111,7 +113,7 @@ fn invalid_edits_fail_before_decode() {
     let mut e = edit();
     e.shots[1].id = e.shots[0].id.clone();
     assert!(e.frames().is_err());
-    e.shots[1].id = "two".into();
+    e.shots[1].id = "one".into();
     e.shots[1].at_ms = 1007;
     assert!(e.frames().is_err());
 }
@@ -199,6 +201,11 @@ fn multicam_render_and_preview() -> Result<()> {
     let dir = Directory::open(&temp.0)?;
     dir.create("a.webm", |out| media.fixture(out, 50, 440, "bt709", 1))?;
     dir.create("b.webm", |out| media.fixture(out, 210, 880, "bt709", 1))?;
+    dir.create("title.png", |out| {
+        media.frame(dir.read("a.webm")?, 0, 640, out)
+    })?;
+    let levels = media.levels(dir.read("a.webm")?, -35., 100)?;
+    assert_eq!(levels["active_ms"].as_array().unwrap().len(), 2);
     let name = "test.clive.json";
     let apply = |e, revision, dry| media.change(&dir, &dir, name, revision, Change::Apply(e), dry);
     for (file, transfer, sar, reason) in [
@@ -228,7 +235,11 @@ fn multicam_render_and_preview() -> Result<()> {
     let mut next = edit();
     next.shots.swap(0, 1);
     assert!(apply(next.clone(), 1, false).is_err());
-    assert!(apply(edit(), 0, false).is_err());
+    assert!(
+        apply(edit(), 0, false)
+            .unwrap_err()
+            .is::<RevisionConflict>()
+    );
     next.shots.swap(0, 1);
     next.shots[0].angle = "b".into();
     apply(next.clone(), 1, false)?;
@@ -287,7 +298,9 @@ fn multicam_render_and_preview() -> Result<()> {
                 .iter()
                 .position(|y| (95..=165).contains(y))
                 .unwrap();
-            let expected = if index < 60 {
+            let expected = if index < 10 {
+                160
+            } else if index < 60 {
                 let offset = if index >= 30 { 6 } else { 0 };
                 160 + 16 * (index + 30 + offset) % 240
             } else {
@@ -319,6 +332,11 @@ fn multicam_render_and_preview() -> Result<()> {
         assert_eq!(qc["frames"], report["frames"]);
         assert_eq!(qc["samples"], report["samples"]);
         println!("{file} {report} {qc}");
+    }
+    let sync = media.sync(&project, &dir, dir.read("full.webm")?)?;
+    assert_eq!(sync["decoded_samples_8k"], 40040);
+    for mic in ["a", "b"] {
+        assert!(sync["microphones"][mic][0]["correlation"].as_f64().unwrap() > 0.5);
     }
     fs::write(temp.0.join("a.webm"), b"replacement")?;
     assert!(project.original(&dir, "a", true).is_err());

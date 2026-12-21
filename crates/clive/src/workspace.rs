@@ -47,7 +47,9 @@ impl Directory {
 
     /// Publish only after the writer succeeds. Never replace an existing entry.
     pub fn create<T>(&self, name: &str, write: impl FnOnce(File) -> Result<T>) -> Result<T> {
-        self.ensure_absent(name)?;
+        if self.exists(name)? {
+            return Err("destination exists, use a new name".into());
+        }
         self.publish(name, false, write)
     }
 
@@ -101,11 +103,11 @@ impl Directory {
         Ok(lock)
     }
 
-    pub(crate) fn ensure_absent(&self, name: &str) -> Result<()> {
+    pub(crate) fn exists(&self, name: &str) -> Result<bool> {
         Self::check(name)?;
         match nix::sys::stat::fstatat(&self.0, name, AtFlags::AT_SYMLINK_NOFOLLOW) {
-            Err(nix::errno::Errno::ENOENT) => Ok(()),
-            Ok(_) => Err("destination exists, use a new name or load the current revision".into()),
+            Err(nix::errno::Errno::ENOENT) => Ok(false),
+            Ok(_) => Ok(true),
             Err(e) => Err(e.into()),
         }
     }

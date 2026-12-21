@@ -32,7 +32,9 @@ fn execute(args: &[String]) -> Result<Value> {
     let dst = Directory::open(Path::new(work))?;
     if let ("show", [name]) = (cmd.as_str(), rest) {
         let p = Project::load(&dst, name)?;
-        return Ok(json!({"revision":p.revision,"frames":p.edit().frames()?,"edit":p.edit()}));
+        return Ok(
+            json!({"revision":p.revision,"frames":p.edit().frames()?,"edit":p.edit(),"log":p.log()}),
+        );
     }
     let tools = Media::bundled()?;
     match (cmd.as_str(), rest) {

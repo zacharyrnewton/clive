@@ -13,6 +13,7 @@ use std::{
 #[serde(deny_unknown_fields)]
 pub struct Source {
     pub file: String,
+    /// Positive offsets read later in this file for both picture and sound.
     #[serde(default)]
     pub offset_ms: i64,
     #[serde(default)]
@@ -61,6 +62,7 @@ struct Snapshot {
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct FileStamp {
     device: u64,
     inode: u64,
@@ -96,12 +98,12 @@ pub struct Project {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Batch {
-    before: u64,
-    after: u64,
-    command: String,
-    duration_delta_ms: i64,
-    shots: usize,
+pub struct Batch {
+    pub before: u64,
+    pub after: u64,
+    pub command: String,
+    pub duration_delta_ms: i64,
+    pub shots: usize,
 }
 
 pub enum Change {
@@ -414,6 +416,11 @@ impl Project {
         &self.current.edit
     }
 
+    /// Saved changes in commit order, including undo and redo. Portable copies may omit history.
+    pub fn log(&self) -> &[Batch] {
+        &self.log
+    }
+
     pub(crate) fn original(&self, dir: &Directory, id: &str, preview: bool) -> Result<File> {
         let mut file = dir.read(&self.edit().sources[id].file)?;
         if preview && self.current.cached(id, &stamp(&file)?).is_some() {
@@ -442,11 +449,10 @@ impl Media {
             return Err("use a .clive.json project filename".into());
         }
         let lock = work.lock()?;
-        let mut project = if expected == 0 {
+        let mut project = if expected == 0 && !work.exists(name)? {
             let Change::Apply(edit) = &change else {
                 return Err("start with apply".into());
             };
-            work.ensure_absent(name)?;
             Project {
                 version: 1,
                 revision: 0,
