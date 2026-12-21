@@ -99,11 +99,11 @@ fn main() -> ExitCode {
             Err(_) => ExitCode::FAILURE,
         },
         Err(e) => {
-            let op = args
-                .get(2)
-                .or_else(|| args.first().filter(|s| *s == "doctor"))
-                .map(String::as_str)
-                .unwrap_or("usage");
+            let op = match args.as_slice() {
+                [cmd] if cmd == "doctor" => "doctor",
+                [_, _, cmd, ..] => cmd.as_str(),
+                _ => "usage",
+            };
             let current = e.downcast_ref::<clive::RevisionConflict>().map(|c| c.0);
             let (code, next) = match op {
                 _ if current.is_some() => (

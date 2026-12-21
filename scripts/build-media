@@ -6,10 +6,12 @@ mkdir -p target/setup
 cd target/setup
 version=8.1.4
 archive=ffmpeg-$version.tar.xz
-if [[ ! -f $archive ]]; then
-    curl -fLSs --retry 3 "https://ffmpeg.org/releases/$archive" -o "$archive"
+digest=8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac
+if [[ ! -f $archive ]] || ! echo "$digest  $archive" | shasum -a 256 -c -; then
+    curl -fLSs --retry 3 "https://ffmpeg.org/releases/$archive" -o "$archive.part"
+    echo "$digest  $archive.part" | shasum -a 256 -c -
+    mv "$archive.part" "$archive"
 fi
-echo "8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac  $archive" | shasum -a 256 -c -
 tar -xf "$archive"
 cd "ffmpeg-$version"
 ./configure --prefix="$prefix" --disable-gpl --disable-nonfree --disable-version3 \

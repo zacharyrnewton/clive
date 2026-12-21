@@ -72,6 +72,7 @@ impl Media {
         cmd.env("LD_LIBRARY_PATH", self.root.join("lib"))
             .env("DYLD_LIBRARY_PATH", self.root.join("lib"))
             .env_remove("FFREPORT")
+            .env("AV_LOG_FORCE_NOCOLOR", "1")
             .env("LC_ALL", "C")
             .stdin(Stdio::null());
         cmd

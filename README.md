@@ -107,8 +107,9 @@ the `edit` object from `show` and apply it to a fresh project.
   later in that file for **both** picture and sound. Cuts and omissions
   round to the nearest frame relative to the program start. Sample
   positions round from absolute frame boundaries at 48 kHz. Ties round up.
-  Preview indices refer to output frames after omissions. Validation checks
-  decoder availability and reported coverage through the rounded end of
+  If the edit starts between source frames, the opening picture can come
+  from the next frame. Preview indices refer to output frames after omissions.
+  Validation checks decoder availability and coverage through the rounded end of
   the edit. A stream may start later than its container. For example, if
   video begins 7 ms late and its offset is zero, set `start_ms` and the
   first shot to at least 7 ms. When a stream has no duration, as in many
@@ -149,8 +150,9 @@ lag in `sync` confirms mix timing only. Inspect frames and preview lip sync.
 
 `check` decodes the result, counting frames and audio samples and reporting
 EBU R128 measurements, black intervals and freezes. A title card can register
-as a freeze. Use `--help` for the full command list. Output and errors are
-JSON on stdout and stderr respectively.
+as a freeze. Run `clive-studio` with no arguments or with `--help` for a
+plain-text command list. Commands return JSON on stdout and errors as JSON
+on stderr.
 
 Optional offline transcription uses an operator-provided whisper.cpp 1.9.6
 `whisper-cli` and `small.en.bin` in a trusted `CLIVE_SPEECH` directory.
@@ -171,7 +173,8 @@ rejects tagged HLG, PQ, BT.2020 primaries and non-square pixels. When a YUV
 video has no matrix tag, frame extraction and rendering assume BT.709 at
 1280 pixels wide or 720 lines and above. Smaller untagged video and JPEGs
 use the decoder's BT.601 default. Inspect untagged footage visually.
-Waveform analysis buffers up to two hours per file.
+`levels`, `compare` and `sync` reject audio longer than two hours per file,
+even for a short edit.
 Transcript requests cover up to two hours each. Projects and edit inputs
 are capped at 16 MiB including history. Branch before reaching this limit.
 Rendering runs in the foreground and decodes all active cameras, including
