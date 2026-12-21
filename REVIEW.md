@@ -13,5 +13,7 @@ or verify. Prioritize data loss, permission violations and regressions.
   features, the lockfile and native build steps.
 - Can untrusted contributions reach secrets, write permissions or private
   infrastructure? Check action commit pins and checkout credential handling.
+- Check that links support upstream constraints, Rustdoc describes contracts
+  and safety notes justify unsafe operations. Flag narration in any of these.
 - Does the evidence cover the changed behavior on Linux and macOS? Distinguish
   skipped checks from passing tests.

@@ -1,0 +1,47 @@
+id: rust-comments
+language: Rust
+severity: error
+message: Remove narration. Express the behavior in code or a test, or cite an upstream constraint with a standalone HTTPS link.
+rule:
+  any:
+    - kind: line_comment
+    - kind: block_comment
+  not:
+    any:
+      - has:
+          kind: inner_doc_comment_marker
+        inside:
+          any:
+            - kind: source_file
+            - kind: declaration_list
+              inside:
+                kind: mod_item
+      - has:
+          kind: outer_doc_comment_marker
+        precedes:
+          any:
+            - has:
+                kind: visibility_modifier
+                regex: '^pub$'
+            - kind: enum_variant
+            - inside:
+                kind: declaration_list
+                inside:
+                  kind: trait_item
+          stopBy:
+            not:
+              any:
+                - kind: line_comment
+                - kind: block_comment
+                - kind: attribute_item
+      - regex: '^// https://[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/\S+$'
+      - regex: '^// SAFETY: \S.*$'
+        precedes:
+          any:
+            - kind: unsafe_block
+            - has:
+                kind: unsafe_block
+                stopBy: end
+            - kind: impl_item
+              regex: '^unsafe\s'
+      - regex: '^// SPDX-(License-Identifier|FileCopyrightText): \S.*$'

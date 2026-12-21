@@ -1,0 +1,10 @@
+id: bash-comments
+valid:
+  - '#!/usr/bin/env bash'
+  - 'echo "# inside a string"'
+  - 'echo "${#args[@]}"'
+  - '# https://github.com/example/tool/issues/1'
+invalid:
+  - '# ---- setup ----'
+  - 'echo hello # print a greeting'
+  - '# https://example.org/issue/1 followed by prose'

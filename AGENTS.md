@@ -14,5 +14,7 @@ to contribute belongs in this public repository or its public prerequisites.
   send diagnostics without explicit user consent.
 - Keep proposals separate from accepted behavior. Avoid speculative formats,
   storage layers, dependencies and placeholder code.
+- Express intent in names and tests. Follow the
+  [comment policy](CONTRIBUTING.md#code-comments).
 - Run `scripts/check` and report what ran, what was skipped and why. Follow
   [REVIEW.md](REVIEW.md) when reviewing a change.

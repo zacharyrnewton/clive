@@ -10,3 +10,7 @@ repository = "https://github.com/zacharyrnewton/clive"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+unnecessary_safety_comment = "deny"

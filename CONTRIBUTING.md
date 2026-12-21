@@ -14,6 +14,7 @@ are needed.
 ```sh
 rustup show active-toolchain
 cargo install cargo-deny --version 0.22.3 --locked
+cargo install ast-grep --version 0.51.4 --locked --bin ast-grep
 scripts/check
 ```
 
@@ -21,6 +22,22 @@ Run `scripts/check rust` for formatting, Clippy and tests, or `scripts/check dep
 for license, source and RustSec checks. Dependency checks need network access
 to refresh advisories. With no workspace members, the checks validate workspace
 metadata and fetch the advisory database, and explicitly skip target checks.
+
+## Code comments
+
+Run `scripts/check comments` to test the rules and scan Rust and Bash sources.
+The full check and CI run this even when the Cargo workspace is empty.
+
+Prefer precise names, types and regression tests. Put the history of a change
+in the PR. The lint rejects narration, TODOs, banners and disabled code.
+The exceptions are narrow.
+
+- For a constraint imposed by another project, put only its HTTPS issue or
+  specification URL after `// ` or `# `. Reviewers check the link's relevance.
+- Reserve Rustdoc for module and public API contracts. A `// SAFETY: ...` line
+  must explain the following unsafe operation. Unsafe code remains denied by
+  default.
+- Keep SPDX license and copyright lines and shell shebangs.
 
 ## Change the workspace
 
@@ -53,4 +70,6 @@ bindings, feature changes, plugins, models and assets for manual review.
   Generate `THIRD_PARTY_NOTICES.md` from verified release contents.
 
 The Rust standard library and the development tool cargo-deny are used under
-their Apache-2.0 option. Keep tool pins and CI archive checksums in sync.
+their Apache-2.0 option. [ast-grep](https://github.com/ast-grep/ast-grep/releases/tag/0.51.4)
+is an MIT-licensed development tool used only for linting. Keep tool pins and
+CI archive checksums in sync.

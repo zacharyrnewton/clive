@@ -1,0 +1,11 @@
+id: bash-comments
+language: Bash
+severity: error
+message: Remove narration or cite an upstream constraint with a standalone HTTPS link.
+rule:
+  kind: comment
+  not:
+    any:
+      - regex: '^#!/(usr/bin/env bash|bin/bash|bin/sh)$'
+      - regex: '^# https://[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/\S+$'
+      - regex: '^# SPDX-(License-Identifier|FileCopyrightText): \S.*$'
