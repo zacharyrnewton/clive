@@ -1,5 +1,5 @@
 [workspace]
-members = []
+members = ["apps/clive-studio", "crates/clive"]
 resolver = "3"
 
 [workspace.package]
@@ -14,3 +14,11 @@ unsafe_code = "deny"
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"
 unnecessary_safety_comment = "deny"
+
+[workspace.dependencies]
+clive = { path = "crates/clive" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+command-fds = "0.3.4"
+nix = { version = "0.32", features = ["fs"] }

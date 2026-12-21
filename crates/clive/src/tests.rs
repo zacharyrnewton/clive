@@ -1,0 +1,269 @@
+use super::*;
+use std::{
+    fs,
+    os::unix::fs::symlink,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+struct Scratch(PathBuf);
+impl Scratch {
+    fn new() -> Self {
+        static ID: AtomicU64 = AtomicU64::new(0);
+        let path = env::temp_dir().join(format!(
+            "clive-test-{}-{}",
+            std::process::id(),
+            ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+#[test]
+fn workspaces_pin_directories_reject_links_and_publish_only_complete_new_files() -> Result<()> {
+    let temp = Scratch::new();
+    let path = temp.0.join("media");
+    fs::create_dir(&path)?;
+    let dir = Directory::open(&path)?;
+    fs::write(path.join("original"), b"camera")?;
+    symlink("original", path.join("alias"))?;
+    for name in [
+        "alias",
+        "../original",
+        "/etc/passwd",
+        "sub/item",
+        ".",
+        "original/..",
+    ] {
+        assert!(dir.read(name).is_err());
+        assert!(dir.create(name, |_| Ok(())).is_err());
+    }
+    assert!(dir.create("original", |_| Ok(())).is_err());
+    let failed: Result<()> = dir.create("film", |mut f| {
+        f.write_all(b"partial")?;
+        Err("cancelled".into())
+    });
+    assert!(failed.is_err());
+    assert_eq!(fs::read_dir(&path)?.count(), 2);
+    fs::rename(&path, temp.0.join("moved"))?;
+    fs::create_dir(&path)?;
+    dir.create("film", |_| Ok(()))?;
+    assert!(!path.join("film").exists());
+    assert_eq!(fs::read(temp.0.join("moved/original"))?, b"camera");
+    Ok(())
+}
+
+fn edit() -> Edit {
+    serde_json::from_value(json!({
+        "size":[640,360],"rate":[30000,1001],"start_ms":1001,"end_ms":7007,
+        "omit_ms":[[3003,4004]],
+        "sources":{"a":{"file":"a.webm","gain_db":0},"b":{"file":"b.webm","gain_db":0}},
+        "shots":[{"id":"one","at_ms":1001,"angle":"a"},{"id":"two","at_ms":2002,"angle":"b"},{"id":"both","at_ms":4004,"angle":"a","right":"b"}]
+    })).unwrap()
+}
+
+#[test]
+fn fractional_clocks_round_absolute_endpoints_without_drift() -> Result<()> {
+    let mut e = edit();
+    e.end_ms = e.start_ms + 7_200_000;
+    let frames = e.frames()?;
+    assert_eq!(frames, 215_784 - 30);
+    assert_eq!(e.samples(frames), 345_599_654 - 48_048);
+    assert_eq!(e.samples(1), 1602);
+    assert_eq!(e.samples(2), 3203);
+    Ok(())
+}
+
+#[test]
+fn invalid_edits_fail_before_decode() {
+    for (field, bad) in [
+        ("rate", json!([0, 0])),
+        ("end_ms", json!(u64::MAX)),
+        ("master_db", json!(100)),
+        ("omit_ms", json!([[1234, 1235]])),
+        ("omit_ms", json!([[2000, 3000], [2500, 4000]])),
+        ("omit_ms", json!([[0, u64::MAX]])),
+        ("size", json!([642, 359])),
+    ] {
+        let mut val = serde_json::to_value(edit()).unwrap();
+        val[field] = bad;
+        assert!(
+            serde_json::from_value::<Edit>(val)
+                .unwrap()
+                .frames()
+                .is_err()
+        );
+    }
+    let mut e = edit();
+    e.shots[1].at_ms += 1;
+    e.shots[1].id = e.shots[0].id.clone();
+    assert!(e.frames().is_err());
+    e.shots[1].id = "two".into();
+    e.shots[1].at_ms = 1007;
+    assert!(e.frames().is_err());
+}
+
+impl Media {
+    fn fixture(&self, output: File, luma: u8, hz: u32) -> Result<()> {
+        let mut process = self
+            .tool("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "rawvideo",
+                "-pixel_format",
+                "yuv420p",
+                "-video_size",
+                "640x360",
+                "-framerate",
+                "30000/1001",
+                "-i",
+                "pipe:0",
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("sine=f={hz}:r=48000:d=8.008"),
+                "-c:v",
+                "libvpx-vp9",
+                "-threads",
+                "4",
+                "-deadline",
+                "realtime",
+                "-cpu-used",
+                "7",
+                "-c:a",
+                "libopus",
+                "-f",
+                "webm",
+                "fd:",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(output)
+            .spawn()?;
+        let mut pipe = process.stdin.take().unwrap();
+        let mut pixels = vec![128; 640 * 360 * 3 / 2];
+        for i in 0..240 {
+            pixels[..640 * 360].fill(luma);
+            let x = 160 + (16 * i) % 240;
+            for y in 140..220 {
+                pixels[640 * y + x..640 * y + x + 80].fill(128);
+            }
+            pipe.write_all(&pixels)?;
+        }
+        drop(pipe);
+        assert!(process.wait()?.success());
+        Ok(())
+    }
+
+    fn luma(&self, file: File) -> Result<Vec<u8>> {
+        run(self.decode(file, 0).args([
+            "-an",
+            "-vf",
+            "crop=640:4:0:180",
+            "-pix_fmt",
+            "gray",
+            "-fps_mode",
+            "passthrough",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ]))
+    }
+}
+
+#[test]
+#[ignore = "requires scripts/build-media"]
+fn multicam_benchmark() -> Result<()> {
+    let media = Media::bundled()?;
+    let temp = Scratch::new();
+    let dir = Directory::open(&temp.0)?;
+    dir.create("a.webm", |out| media.fixture(out, 50, 440))?;
+    dir.create("b.webm", |out| media.fixture(out, 210, 880))?;
+    let name = "test.clive.json";
+    let apply = |e, revision, dry| media.change(&dir, &dir, name, revision, Change::Apply(e), dry);
+    apply(edit(), 0, true)?;
+    assert!(!temp.0.join(name).exists());
+    apply(edit(), 0, false)?;
+    let mut next = edit();
+    next.shots.swap(0, 1);
+    assert!(apply(next.clone(), 1, false).is_err());
+    assert!(apply(edit(), 0, false).is_err());
+    next.shots.swap(0, 1);
+    next.shots[0].angle = "b".into();
+    apply(next.clone(), 1, false)?;
+    assert!(apply(edit(), 1, false).is_err());
+    media.change(&dir, &dir, name, 2, Change::Undo, false)?;
+    assert_eq!(Project::load(&dir, name)?.edit(), &edit());
+    media.change(&dir, &dir, name, 3, Change::Redo, false)?;
+    assert_eq!(Project::load(&dir, name)?.edit(), &next);
+    media.change(&dir, &dir, name, 4, Change::Undo, false)?;
+    apply(edit(), 5, false)?;
+    assert!(
+        media
+            .change(&dir, &dir, name, 6, Change::Redo, false)
+            .is_err()
+    );
+    let project = Project::load(&dir, name)?;
+    for (file, preset, span) in [
+        ("full.webm", Preset::CpuFallback, None),
+        ("part.webm", Preset::Preview, Some([20, 85])),
+    ] {
+        let report = dir.create(file, |out| media.render(&project, &dir, out, preset, span))?;
+        let [first, end] = span.unwrap_or([0, 150]);
+        let video = media.luma(dir.read(file)?)?;
+        assert_eq!(video.len() as u64, (end - first) * 640 * 4);
+        for (i, frame) in video.as_chunks::<{ 640 * 4 }>().0.iter().enumerate() {
+            let index = first + i as u64;
+            assert_eq!(
+                (
+                    frame[if index < 60 { 0 } else { 319 }] > 170,
+                    frame[639] > 170
+                ),
+                match index {
+                    0..30 => (false, false),
+                    30..60 => (true, true),
+                    _ => (false, true),
+                },
+                "frame {index}"
+            );
+            let marker = frame[..640]
+                .iter()
+                .position(|y| (95..=165).contains(y))
+                .unwrap();
+            let expected = if index < 60 {
+                160 + 16 * (index + 30) % 240
+            } else {
+                16 * (index + 60) % 240
+            };
+            assert_eq!(marker as u64, expected, "source time at frame {index}");
+        }
+        let audio = media.waveform(dir.read(file)?)?;
+        assert!((audio.len() as i64 - ((end - first) * 8008 / 30) as i64).abs() <= 1);
+        for window in audio.as_chunks::<800>().0 {
+            for hz in [440., 880.] {
+                let mut c = 0.;
+                let mut s = 0.;
+                for (i, sample) in window.iter().enumerate() {
+                    let angle = std::f64::consts::TAU * hz * i as f64 / 8000.;
+                    c += angle.cos() * f64::from(*sample);
+                    s += angle.sin() * f64::from(*sample);
+                }
+                assert!(c.hypot(s) > 10., "missing {hz} Hz");
+            }
+        }
+        let qc = media.check(dir.read(file)?)?;
+        assert_eq!(qc["frames"], report["frames"]);
+        assert_eq!(qc["samples"], report["samples"]);
+        println!("{file} {report} {qc}");
+    }
+    fs::write(temp.0.join("a.webm"), b"replacement")?;
+    assert!(project.original(&dir, "a").is_err());
+    assert!(apply(edit(), 6, false).is_err());
+    Ok(())
+}

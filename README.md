@@ -1,18 +1,155 @@
 # Clive
 
-Clive is an open-source, local-first video editing engine for AI agents on
-Linux and macOS. The goal is to let agents inspect footage, make reversible
-edits and render finished videos while keeping original media on the device.
+Clive is a local video editor for agents on Linux and macOS. Inspect recordings,
+choose a cut and render a multicamera program on the CPU. The Rust engine
+validates the edit, keeps microphones running across camera switches and
+writes a new WebM. Originals stay in place. No network, GPU or display is
+needed to edit.
 
-**Status** — This repository contains the development workspace. There is
-no runnable editor or installable package yet. The CLI executable and
-distribution package will both be named `clive-studio`.
+This is a development build. The first interface is **clive-studio**.
+
+## Build
+
+Follow [Contributing](CONTRIBUTING.md) for Rust and check tools. The media build
+needs a C compiler, make, pkg-config, curl, tar, xz, shasum, zlib, libvpx, Opus
+and on x86, NASM. On Ubuntu add `nasm pkg-config libvpx-dev libopus-dev zlib1g-dev
+libdigest-sha-perl curl xz-utils`. On Apple Silicon use Xcode command line tools
+and `brew install libvpx opus pkgconf`.
+
+```sh
+scripts/build-media
+cargo build --release --locked
+export PATH="$PWD/target/release:$PATH"
+clive-studio doctor
+```
+
+The build verifies the FFmpeg source archive and installs a private pair of
+executables and replaceable shared libraries in `target/media`. Keep the
+executable in a sibling directory or set `CLIVE_BUNDLE` to that trusted
+installation. Clive never searches PATH for media tools. See the
+[dependency inventory](DEPENDENCIES.md) before distributing binaries.
+
+## Make a cut
+
+Choose existing directories for read access and for generated files.
+Commands take individual filenames within these directories. Use a separate,
+private work directory. Media and work files must be regular files directly
+in their directory. Symlinks, hidden names, subpaths and overwriting an
+existing output are rejected. Directory selection and executable locations
+are trusted inputs supplied by the operator. Keep the work directory under
+your control during edits.
+
+```sh
+mkdir -p work
+clive-studio media work probe left.mp4
+clive-studio media work frame left.mp4 1500 640 left.png
+clive-studio media work levels left.mp4 -38 500
+clive-studio media work compare left.mp4 right.mp4 500
+```
+
+Save this example as `work/edit.json` with two synchronized recordings at
+least 13 seconds long. Here each carries one isolated microphone.
+
+```json
+{
+  "size": [1280, 720], "rate": [30000, 1001],
+  "start_ms": 1000, "end_ms": 12500, "fade_ms": 150,
+  "sources": {
+    "a": {"file": "left.mp4", "gain_db": 2},
+    "b": {"file": "right.mp4", "gain_db": 0, "center_pct": 55}
+  },
+  "shots": [
+    {"id": "hello", "at_ms": 1000, "angle": "a"},
+    {"id": "answer", "at_ms": 4300, "angle": "b"},
+    {"id": "together", "at_ms": 8900, "angle": "a", "right": "b"}
+  ],
+  "omit_ms": [[7600, 8500]]
+}
+```
+
+```sh
+clive-studio media work apply show.clive.json 0 edit.json --dry-run
+clive-studio media work apply show.clive.json 0 edit.json
+clive-studio media work show show.clive.json
+clive-studio media work render show.clive.json preview sample.webm 30 160
+clive-studio media work render show.clive.json cpu-fallback program.webm
+clive-studio work work check program.webm
+clive-studio media work sync show.clive.json program.webm
+```
+
+The first argument after the project in an edit command is the expected
+revision. Zero creates a project. For a revision 1 project, change the JSON
+and use `apply show.clive.json 1 edit.json`. Use `undo show.clive.json 2`
+and `redo show.clive.json 3` to step back and forward. A fresh apply clears
+redo history. Each change locks the work directory across Clive writers,
+checks the revision and source fingerprints, and atomically publishes a
+complete project. Dry runs report the proposed revision and diff without
+writing. Keep the project and source files to reproduce a cut. The optional
+log and undo/redo stacks can be left out of a portable copy. To branch, save
+the `edit` object from `show` and apply it to a fresh project.
+
+### Timing and mix
+
+- Times are integer milliseconds on a common source clock. Ranges include
+  their start and exclude their end. A positive source `offset_ms` reads
+  later in that file for **both** picture and sound. Cuts and omissions
+  round to the nearest frame relative to the program start. Sample
+  positions round from absolute frame boundaries at 48 kHz. Ties round up.
+  Preview indices refer to output frames after omissions.
+- Each shot has a unique ID and begins at `at_ms`. Start the first shot at
+  `start_ms`. Omit up to 32 disjoint interior intervals, leaving at least
+  one frame between them. Move any switches inside an omission to a kept
+  frame. The edit closes the gap across every track, with 5 ms audio ramps.
+- Give each source a stable key. For a split, the primary angle is on the
+  left. `center_pct` sets the horizontal crop center from 25 to 75, default
+  50. Use `"still": true` for an opaque PNG or JPEG title. Picture scales
+  to fit the canvas. Use even heights and widths divisible by four.
+- Only sources with `gain_db` enter the mono mix. Route shared audio once.
+  Each mic gets a 70 Hz high pass, gain and speech compression. Adjust
+  `master_db` before the peak limiter. `fade_ms` fades picture and sound
+  at the outer edges. Inspect loudness and true peaks after encoding.
+- Both presets use software VP9 and Opus. Preview caps width at 640.
+  `cpu-fallback` preserves the canvas size. No silent preset substitution.
+
+### Evidence
+
+`levels` groups 20 ms RMS blocks above a dBFS threshold, joining gaps up
+to the final argument in ms. `compare` estimates lag on **shared** audio.
+A positive value means the second recording is later. `sync` compares the
+edited microphone signals to a complete export. Both sample a loud half
+second per minute at 8 kHz. Silence, repeated patterns and overlapping
+voices can give ambiguous correlations. These measurements cannot establish
+lip sync on their own. Inspect frames and preview the edit too.
+
+`check` decodes the result, counting frames and audio samples and reporting
+EBU R128 measurements, black intervals and freezes. A title card can register
+as a freeze. Use `--help` for the full command list. Output and errors are
+JSON on stdout and stderr respectively.
+
+Optional offline transcription uses an operator-provided whisper.cpp 1.9.6
+`whisper-cli` and `small.en.bin` in a trusted `CLIVE_SPEECH` directory.
+Use `clive-studio media work transcribe left.mp4 0 60000 review.srt`.
+SRT times are relative to the excerpt. Review text against the recording.
+No models are downloaded by Clive.
+
+### Current limits
+
+Use up to eight sources covering a common continuous interval. Use the first
+video and audio streams in each file. Use SDR and square pixels. Analysis
+buffers audio in memory and waveform commands accept up to two hours.
+Transcript requests cover up to two hours each. Projects and edit inputs
+are capped at 16 MiB. Rendering is synchronous and decodes all active
+cameras, including omitted footage. Keep the process running. There is no
+persistent worker, automatic relinking, drift correction, GUI or MCP server.
+A killed process may leave an unpublished hidden temporary file.
 
 ## Development
 
-- [Applications](apps/) will provide interfaces to the shared Rust engine.
-- [Libraries](crates/) will hold reusable engine code.
-- [Contributing](CONTRIBUTING.md) covers setup, local checks and dependency review.
-- [Security](SECURITY.md) explains how to report a vulnerability privately.
+Run `scripts/check` after building media. `scripts/check media` prints
+release-mode timings for two synthetic 640 × 360 cameras, moving markers
+and independent 440 Hz and 880 Hz tones. The test decodes the export and
+preview to check source timing, shot boundaries, both sides of the split,
+microphone continuity and sample count. Timings are observational.
 
-Clive is licensed under [Apache-2.0](LICENSE).
+See [applications](apps/), [libraries](crates/), [security](SECURITY.md)
+and [contribution rules](CONTRIBUTING.md). Clive uses [Apache-2.0](LICENSE).

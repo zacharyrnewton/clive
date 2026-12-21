@@ -1,0 +1,57 @@
+# Development dependency inventory
+
+This is a source build. No media, models or third-party executables are
+checked into the repository. Review actual platform builds before distribution.
+
+## Rust
+
+[Cargo.lock](Cargo.lock) records crates.io sources, versions and checksums.
+Cargo links runtime code into the executable. Build scripts, proc macros
+and their helpers run on the build host. Use Apache-2.0 where offered,
+MIT otherwise, plus Unicode-3.0 for unicode-ident. Preserve required
+copyright, license and NOTICE text, including Unicode notices, in releases.
+Keep notices for modified Apache-licensed files and identify changes.
+
+| Purpose | Locked crates |
+| --- | --- |
+| Typed JSON project, probe results and command output | serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230, serde_json 1.0.157, itoa 1.0.19, memchr 2.8.4, zmij 1.0.23 |
+| SHA-256 original fingerprints | sha2 0.10.9, digest 0.10.7, crypto-common 0.1.7, block-buffer 0.10.4, generic-array 0.14.7, typenum 1.20.1, cpufeatures 0.2.17, cfg-if 1.0.5, version_check 0.9.5 |
+| Directory-relative file access and explicit child descriptors | nix 0.32.0 (fs), command-fds 0.3.4, libc 0.2.192, bitflags 2.13.2, cfg_aliases 0.2.2, thiserror 2.0.21, thiserror-impl 2.0.21 |
+| Derive macro infrastructure | proc-macro2 1.0.107, quote 1.0.47, syn 3.0.10, unicode-ident 1.0.27 |
+
+Manual build review includes generic-array, libc, nix, proc-macro2, quote,
+serde, serde_core, serde_json, thiserror and zmij build scripts and the
+serde_derive and thiserror-impl macros. The native boundary uses Unix file
+descriptors. No Cargo crate links FFmpeg.
+
+## Media
+
+[Build script](scripts/build-media) pins the [FFmpeg 8.1.4 release](https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz)
+by SHA-256. Its source signature was verified against the FFmpeg release key
+`FCF9 86EA 15E6 E293 A564 4F10 B432 2F04 D676 58D8`. The approved target
+is LGPL-2.1-or-later, shared libraries and separate ffmpeg/ffprobe processes.
+GPL, nonfree, version 3, networking and automatic external library detection
+are disabled. The only protocols are fd and pipe. Replace a compatible library
+in the local bundle's lib directory or select a rebuilt bundle using
+`CLIVE_BUNDLE`. Reverse engineering for debugging such changes is permitted.
+
+Development builds use platform development packages. The local Linux build
+used [libvpx](https://chromium.googlesource.com/webm/libvpx/) 1.17.0 for VP9,
+[Opus](https://opus-codec.org/) 1.6.1 for audio (both BSD-3-Clause, retain
+notices and disclaimers, no endorsement) and [zlib](https://zlib.net/) API
+1.4 for PNG (Zlib, preserve the notice and mark modified source).
+NASM 3.02 is a build-only assembler (BSD-2-Clause). CI package versions
+can differ. Before shipping, verify actual linkage, source provenance,
+patents and codec terms, especially H.264, HEVC and AAC decoding. Include
+matching sources, licenses, patches, instructions, checksums, required
+notices and replacement tests for each platform. Generate release notices
+from the actual binaries after licensing review.
+
+## Optional speech analysis
+
+The operator supplies [whisper.cpp 1.9.6](https://github.com/ggml-org/whisper.cpp/releases/tag/v1.9.6)
+and [Whisper small.en](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-small.en.bin)
+for local English transcription. Both projects use MIT terms. Retain their
+copyright and license text if redistributing. The tested model SHA-256 is
+`c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d`.
+Neither is shipped or fetched by Clive.

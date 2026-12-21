@@ -4,9 +4,15 @@ cd "$(dirname "$0")/.."
 
 mode=${1:-all}
 case "$mode" in
-    rust|deps|comments|all) ;;
-    *) echo "Usage: scripts/check [rust|deps|comments|all]" >&2; exit 2 ;;
+    rust|deps|comments|media|all) ;;
+    *) echo "Usage: scripts/check [rust|deps|comments|media|all]" >&2; exit 2 ;;
 esac
+
+export CLIVE_BUNDLE="${CLIVE_BUNDLE:-$PWD/target/media}"
+if [[ $mode == media ]]; then
+    cargo test --release -p clive --locked multicam_benchmark -- --ignored --nocapture
+    exit 0
+fi
 
 if [[ $mode == all || $mode == comments ]]; then
     ast-grep test --skip-snapshot-tests
@@ -29,7 +35,12 @@ fi
 if [[ $mode != deps ]]; then
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-    cargo test --workspace --all-features --locked
+    if [[ -x $CLIVE_BUNDLE/bin/ffmpeg ]]; then
+        cargo test --workspace --all-features --locked -- --include-ignored
+    else
+        cargo test --workspace --all-features --locked
+        echo "Skipping media benchmark. Run scripts/build-media then scripts/check media."
+    fi
 fi
 if [[ $mode != rust ]]; then
     cargo deny --locked check -A license-not-encountered
