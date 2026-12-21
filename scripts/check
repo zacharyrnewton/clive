@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+mode=${1:-all}
+case "$mode" in
+    rust|deps|all) ;;
+    *) echo "Usage: scripts/check [rust|deps|all]" >&2; exit 2 ;;
+esac
+
+# Cargo can inspect a virtual workspace before it has any build targets.
+members=$(cargo metadata --locked --no-deps --format-version 1 |
+    jq -er '.workspace_members | length')
+if [[ "$members" == 0 ]]; then
+    echo "Workspace has no members. Skipping formatting, linting, tests and dependency graph checks."
+    if [[ $mode != rust ]]; then
+        cargo deny fetch db
+    fi
+    exit 0
+fi
+
+if [[ $mode != deps ]]; then
+    cargo fmt --all --check
+    cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+    cargo test --workspace --all-features --locked
+fi
+if [[ $mode != rust ]]; then
+    # The policy allows licenses that may not be in the current graph.
+    cargo deny --locked check -A license-not-encountered
+fi

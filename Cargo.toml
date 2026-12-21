@@ -1,0 +1,12 @@
+[workspace]
+members = []
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/zacharyrnewton/clive"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
