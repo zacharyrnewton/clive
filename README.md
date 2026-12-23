@@ -93,12 +93,18 @@ defaults to zero. `end_sample` can be up to 24 hours. Ranges include their
 start and exclude their end. Each of up to 32 ordered interior omissions
 must leave at least one sample on each side. The example removes 24,004
 samples and leaves 455,996. Clive applies short ramps at the join.
+The saved edit retains a zero `start_ms` for compatibility. Use
+`audio.start_sample` to set the audio start.
 
 - Each microphone needs `gain_db`. Its first input sample is `start_sample`
   plus its signed `offset_samples`. Alternatively, set `offset_ms` for whole
   milliseconds. Recordings must cover the edit. In audio-only projects,
   set `"pad_silence": true` on a mic to allow a late start or early finish.
   The recording must still overlap the source range.
+- WAV always uses the speech mix. Each mic is downmixed to mono, high-pass
+  filtered at 70 Hz and compressed after gain, with 1.4× makeup gain.
+  `master_db` adjusts the sum before a 0.72 peak limiter. `fade_ms` fades
+  both ends. Even at zero gain, the master includes this processing.
 - Both audio and video edits accept `gain_points`. Set up to 512 points
   across all microphones in increasing order per mic. Use the uncut shared
   48 kHz clock, before source offsets, within the edit including its endpoint.
@@ -265,7 +271,9 @@ means use `offset_ms` of 5044 on the second source when the first uses zero.
 `sync` compares the edited microphone signals to a complete export.
 `compare` and `sync` sample a loud half second per minute. All three
 alignment tools analyze mono at 8 kHz and report `lag_ms` and its 48 kHz
-equivalent `lag_samples` in steps of six samples. Silence, repeated
+equivalent `lag_samples` in steps of six samples. When the first file
+has zero offset, use a verified `lag_samples` as `offset_samples` on
+the second file in an audio-only edit. Silence, repeated
 patterns and overlapping voices can give ambiguous correlations. A zero
 lag in `sync` confirms mix timing only. Inspect frames and preview lip sync.
 

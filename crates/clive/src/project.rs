@@ -11,7 +11,7 @@ use std::{
 
 const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
 const PROJECT_VERSION: u32 = 2;
-const DAY: u64 = 86_400 * 48_000;
+const DAY_SAMPLES: u64 = 86_400 * 48_000;
 
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     value == &T::default()
@@ -95,7 +95,7 @@ pub struct Edit {
     pub size: [u32; 2],
     #[serde(default, skip_serializing_if = "is_default")]
     pub rate: [u64; 2],
-    #[serde(default, skip_serializing_if = "is_default")]
+    #[serde(default)]
     pub start_ms: u64,
     #[serde(default, skip_serializing_if = "is_default")]
     pub end_ms: u64,
@@ -191,7 +191,7 @@ pub(crate) fn round(value: u64, n: u64, d: u64) -> u64 {
 
 impl AudioTimeline {
     fn length(&self) -> Result<u64> {
-        if self.end_sample > DAY
+        if self.end_sample > DAY_SAMPLES
             || self.end_sample <= self.start_sample
             || self.omit_samples.len() > 32
         {
@@ -303,33 +303,51 @@ impl Edit {
             if id.is_empty()
                 || s.center_pct.is_some_and(|x| !(25..=75).contains(&x))
                 || s.gain_db.is_some_and(|v| !(-60.0..=36.0).contains(&v))
-                || s.offset_ms.unsigned_abs() > DAY / 48
-                || s.offset_samples.unsigned_abs() > DAY
-                || (s.offset_samples != 0 && s.offset_ms != 0)
-                || (self.audio.is_none() && (s.offset_samples != 0 || s.pad_silence))
-                || (self.audio.is_some()
-                    && (s.still || s.center_pct.is_some() || s.gain_db.is_none()))
-                || (!s.pad_silence && s.first_sample(self) < 0)
+                || s.offset_ms.unsigned_abs() > DAY_SAMPLES / 48
+                || s.offset_samples.unsigned_abs() > DAY_SAMPLES
                 || (s.still && (s.gain_db.is_some() || s.offset_ms != 0))
             {
                 return Err(format!("invalid source settings for {id}").into());
             }
-            points += s.gain_points.len();
-            if points > 512
-                || (!s.gain_points.is_empty() && s.gain_db.is_none())
-                || s.gain_points
-                    .windows(2)
-                    .any(|p| p[0].at_sample >= p[1].at_sample)
-                || s.gain_points.iter().any(|p| {
-                    !(self.start_sample()..=end).contains(&p.at_sample)
-                        || !(-120.0..=36.).contains(&p.db)
-                        || p.db + s.gain_db.unwrap_or_default() > 36.
-                })
-            {
+            if s.offset_samples != 0 && s.offset_ms != 0 {
+                return Err(format!("choose one of offset_ms or offset_samples for {id}").into());
+            }
+            if self.audio.is_none() && (s.offset_samples != 0 || s.pad_silence) {
                 return Err(format!(
-                    "invalid ordered microphone gain points for {id} (512 total maximum)"
+                    "offset_samples and pad_silence require an audio timeline for {id}"
                 )
                 .into());
+            }
+            if self.audio.is_some() && (s.still || s.center_pct.is_some() || s.gain_db.is_none()) {
+                return Err(
+                    format!("audio source {id} needs gain_db and no picture settings").into(),
+                );
+            }
+            if !s.pad_silence && s.first_sample(self) < 0 {
+                return Err(format!("{id} starts before its recording, adjust the offset or enable pad_silence in an audio edit").into());
+            }
+            points += s.gain_points.len();
+            if points > 512 {
+                return Err("use at most 512 gain points across all microphones".into());
+            }
+            let mut earliest = self.start_sample();
+            for p in &s.gain_points {
+                let base = s
+                    .gain_db
+                    .ok_or_else(|| format!("set gain_db for {id} before adding gain points"))?;
+                if !(earliest..=end).contains(&p.at_sample) {
+                    return Err(format!(
+                        "gain points for {id} must increase within the uncut edit"
+                    )
+                    .into());
+                }
+                if !(-120.0..=36.).contains(&p.db) || p.db + base > 36. {
+                    return Err(format!(
+                        "use -120 to +36 dB per point and at most +36 dB combined for {id}"
+                    )
+                    .into());
+                }
+                earliest = p.at_sample + 1;
             }
         }
         Ok((frames, samples))
@@ -571,7 +589,7 @@ impl Snapshot {
                         .map(|d| d + stream_start)
                         .or_else(|| seconds(&meta["format"]["duration"]))
                         .ok_or("unknown duration")?;
-                    if stream_start >= end || duration <= start {
+                    if stream_start.max(0.) >= end || duration <= start {
                         return Err(format!("{kind} for {id} does not overlap the edit").into());
                     }
                     if !s.pad_silence && duration + 0.000001 < end {

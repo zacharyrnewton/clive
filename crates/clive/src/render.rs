@@ -248,15 +248,10 @@ impl Media {
         let mut mappings = vec![];
         let mut filters = String::new();
         let mut labels = String::new();
-        let first = if wav {
-            range.first
+        let (first, end) = if wav {
+            (range.first, range.end)
         } else {
-            edit.samples(range.first)
-        };
-        let end = if wav {
-            range.end
-        } else {
-            edit.samples(range.end)
+            (edit.samples(range.first), edit.samples(range.end))
         };
         let total = edit.sample_count()?;
         let count = microphones.len();
@@ -301,53 +296,50 @@ impl Media {
         cmd.fd_mappings(mappings)?;
         filters.push_str(&format!("{labels}amix=inputs={count}:normalize=0:duration=shortest,volume={:.8}dB,alimiter=limit=0.72:level=0:latency=1",edit.master_db));
         splice(edit, &mut filters);
-        let mut video = String::from("[0:v]format=yuv420p");
-        if edit.fade_ms > 0 {
-            let fade = edit.fade_ms * 48;
+        let fade = edit.fade_ms * 48;
+        if fade > 0 {
             filters.push_str(&format!(
                 ",afade=t=in:ss=0:ns={fade},afade=t=out:ss={}:ns={fade}",
                 total.saturating_sub(fade)
             ));
-            let start = (total - fade) as f64 / 48000.;
-            video.push_str(&format!(",setpts=PTS+{},fade=in:st=0:d={}ms,fade=out:st={start:.6}:d={}ms,setpts=PTS-STARTPTS",range.first,edit.fade_ms,edit.fade_ms));
         }
         filters.push_str(&format!(
             ",atrim=start_sample={first}:end_sample={end},asetpts=PTS-STARTPTS[mix]"
         ));
-        if wav {
-            cmd.args([
-                "-filter_complex",
-                &filters,
-                "-map",
-                "[mix]",
-                "-map_metadata",
-                "-1",
-                "-map_chapters",
-                "-1",
-                "-c:a",
-                "pcm_s24le",
-                "-ar",
-                "48000",
-                "-rf64",
-                "auto",
-                "-f",
-                "wav",
-                "fd:",
-            ]);
-            return Ok(cmd);
-        }
-        filters.push(';');
-        filters.push_str(&video);
         let (speed, quality) = match preset {
-            Preset::Preview => {
-                if w > 640 {
-                    filters.push_str(",scale=640:-2");
-                }
-                ("7", "34")
+            Preset::Wav => {
+                cmd.args([
+                    "-filter_complex",
+                    &filters,
+                    "-map",
+                    "[mix]",
+                    "-map_metadata",
+                    "-1",
+                    "-map_chapters",
+                    "-1",
+                    "-c:a",
+                    "pcm_s24le",
+                    "-ar",
+                    "48000",
+                    "-rf64",
+                    "auto",
+                    "-f",
+                    "wav",
+                    "fd:",
+                ]);
+                return Ok(cmd);
             }
+            Preset::Preview => ("7", "34"),
             Preset::CpuFallback => ("4", "25"),
-            Preset::Wav => unreachable!(),
         };
+        filters.push_str(";[0:v]format=yuv420p");
+        if fade > 0 {
+            let start = (total - fade) as f64 / 48000.;
+            filters.push_str(&format!(",setpts=PTS+{},fade=in:st=0:d={}ms,fade=out:st={start:.6}:d={}ms,setpts=PTS-STARTPTS",range.first,edit.fade_ms,edit.fade_ms));
+        }
+        if matches!(preset, Preset::Preview) && w > 640 {
+            filters.push_str(",scale=640:-2");
+        }
         filters.push_str("[picture]");
         cmd.args([
             "-filter_complex",

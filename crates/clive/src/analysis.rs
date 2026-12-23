@@ -225,13 +225,22 @@ impl Media {
     }
 }
 
-fn correlation(a: &[f32], b: &[f32]) -> f64 {
+fn correlation(a: &[f32], b: &[f32], center: bool) -> f64 {
     let (mut xy, mut xx, mut yy) = (0., 0., 0.);
+    let (mut sx, mut sy) = (0., 0.);
     for (&x, &y) in a.iter().zip(b) {
         let (x, y) = (f64::from(x), f64::from(y));
+        sx += x;
+        sy += y;
         xy += x * y;
         xx += x * x;
         yy += y * y;
+    }
+    if center {
+        let n = a.len() as f64;
+        xy -= sx * sy / n;
+        xx = (xx - sx * sx / n).max(0.);
+        yy = (yy - sy * sy / n).max(0.);
     }
     xy / (xx * yy).sqrt().max(1e-10)
 }
@@ -256,7 +265,7 @@ fn loud_windows(a: &[f32], first: usize, end: usize) -> impl Iterator<Item = usi
 fn best_match(block: &[f32], b: &[f32], center: usize, radius: usize) -> (usize, f64) {
     let last = (center + radius).min(b.len() - block.len());
     (center.saturating_sub(radius)..=last)
-        .map(|n| (n, correlation(block, &b[n..n + block.len()])))
+        .map(|n| (n, correlation(block, &b[n..n + block.len()], false)))
         .max_by(|a, b| a.1.total_cmp(&b.1))
         .unwrap()
 }
@@ -318,7 +327,7 @@ fn discover(a: &[f32], b: &[f32], at_ms: Option<usize>) -> Result<Vec<Value>> {
                 .map(|(i, window)| {
                     (
                         (i * STEP + at - first).min(b.len() - WINDOW),
-                        correlation(&pattern, window),
+                        correlation(&pattern, window, true),
                     )
                 })
                 .collect();
@@ -327,16 +336,18 @@ fn discover(a: &[f32], b: &[f32], at_ms: Option<usize>) -> Result<Vec<Value>> {
                     break;
                 };
                 peaks.retain(|(n, _)| n.abs_diff(center) > HZ / 10);
-                let candidate = best_match(block, b, center, STEP * 2);
-                if !matches.iter().any(|&(n, _)| n.abs_diff(candidate.0) < STEP) {
-                    matches.push(candidate);
-                }
+                matches.push(best_match(block, b, center, STEP * 2));
             }
         }
         matches.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
-        let mut row = evidence(at, matches[0]);
-        row["uncertain"] =
-            json!(matches[0].1 < 0.55 || matches.get(1).is_some_and(|m| matches[0].1 - m.1 < 0.08));
+        let best = matches[0];
+        let mut row = evidence(at, best);
+        row["uncertain"] = json!(
+            best.1 < 0.55
+                || matches
+                    .iter()
+                    .any(|&(at, score)| best.0.abs_diff(at) >= STEP && best.1 - score < 0.08)
+        );
         result.push(row);
     }
     Ok(result)

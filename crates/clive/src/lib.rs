@@ -270,11 +270,12 @@ impl Media {
         for (option, required) in [
             ("-encoders", "libvpx-vp9 libopus pcm_s24le"),
             ("-decoders", "flac"),
-            ("-demuxers", "flac"),
+            ("-demuxers", "flac wav"),
+            ("-muxers", "wav"),
             ("-bsfs", "vp9_superframe"),
             (
                 "-filters",
-                "scale pad format fps trim setpts atrim asetpts aresample aformat highpass volume acompressor alimiter amix asplit afade aeval adelay apad concat fade astats ebur128",
+                "scale pad format fps trim setpts atrim asetpts aresample aformat highpass volume acompressor alimiter amix asplit afade aeval adelay apad concat fade astats ebur128 blackdetect freezedetect",
             ),
         ] {
             let listing =

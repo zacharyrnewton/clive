@@ -485,7 +485,8 @@ fn dialogue() -> Edit {
             "a":{"file":"a.flac","offset_samples":123456,"gain_db":0,
                 "gain_points":[{"at_sample":17,"db":-12},{"at_sample":96017,"db":-12},
                                {"at_sample":144017,"db":0}]},
-            "b":{"file":"b.mp4","offset_samples":-24001,"pad_silence":true,"gain_db":0, "gain_points":[{"at_sample":24001,"db":-1}]}
+            "b":{"file":"b.mp4","offset_samples":-24001,"pad_silence":true,"gain_db":0,
+                "gain_points":[{"at_sample":24001,"db":-1}]}
         }
     }))
     .unwrap()
@@ -504,6 +505,7 @@ fn audio_requires_one_clock_and_ordered_gain_points() -> Result<()> {
         ("/sources/a/gain_points/1/at_sample", json!(17)),
         ("/sources/a/gain_points/0/db", json!(100)),
         ("/sources/b/pad_silence", json!(false)),
+        ("/sources/a/gain_db", Value::Null),
     ] {
         let mut val = serde_json::to_value(&e)?;
         *val.pointer_mut(path).unwrap() = invalid;
@@ -512,9 +514,18 @@ fn audio_requires_one_clock_and_ordered_gain_points() -> Result<()> {
             "{path}"
         );
     }
-    let mut mixed = edit();
-    mixed.audio = e.audio;
-    assert!(mixed.frames().is_err());
+    let mut video = edit();
+    video.sources.get_mut("a").unwrap().offset_samples = 1;
+    let error = video.frames().unwrap_err().to_string();
+    assert!(error.contains("audio timeline"));
+    assert!(
+        Edit {
+            audio: e.audio,
+            ..edit()
+        }
+        .frames()
+        .is_err()
+    );
     Ok(())
 }
 
@@ -555,15 +566,20 @@ fn audio_master_from_staggered_originals() -> Result<()> {
         let gain = (((i / 2537 * 37) ^ (i / 871)) % 23) as f32 / 23.;
         (seed as i32 as f32 / i32::MAX as f32) * gain * 0.06
     };
+    let mut room = 1u32;
+    let mut noise = || {
+        room = room.wrapping_mul(1664525).wrapping_add(1013904223);
+        (room as i32 as f32 / i32::MAX as f32) * 0.005
+    };
     for i in 17..384030 {
         let left = if i < 290000 { burst(i) } else { 0. };
         let right = if i >= 144000 { burst(i + 1171) } else { 0. };
-        a[i + 123456] = left;
+        a[i + 123456] = left + noise() + 0.15 * a[i + 123456 - 881];
         if i >= 24001 {
             b[i - 24001] = right;
         }
         if !(168023..204028).contains(&i) {
-            reference.push(left + right + 0.002 * (i as f32 * 0.043).sin());
+            reference.push(left + right + noise() + 0.002 * (i as f32 * 0.043).sin());
         }
     }
     record(
@@ -580,6 +596,7 @@ fn audio_master_from_staggered_originals() -> Result<()> {
         ],
         &a,
     )?;
+    b.truncate(b.len() - 24000);
     record("b.mp4", &["-c:a", "aac", "-b:a", "192k", "-f", "mp4"], &b)?;
     record("ref.wav", &["-c:a", "pcm_s24le", "-f", "wav"], &reference)?;
     let stream = &media.probe(dir.read("a.flac")?)?["streams"][0];
