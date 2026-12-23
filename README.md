@@ -51,8 +51,8 @@ clive-studio media work compare left.mp4 right.mp4 500
 
 Each `.clive` project is one versioned JSON file. It stores the accepted
 edit, source fingerprints, revision and history. Keep the original
-recordings in the media directory. To migrate an earlier `.clive.json`
-project, rename it to end in `.clive` without changing its contents.
+recordings in the media directory. Rename older `.clive.json` files to
+end in `.clive` before opening them.
 
 Send a complete edit to `apply` on stdin. This example assumes two
 synchronized recordings at least 13 seconds long, each with one microphone.
@@ -68,9 +68,9 @@ clive-studio media work apply show.clive 0 <<'JSON'
     "b": {"file": "right.mp4", "gain_db": 0, "center_pct": 55}
   },
   "shots": [
-    {"id": "hello", "at_ms": 1000, "angle": "a"},
-    {"id": "answer", "at_ms": 4300, "angle": "b"},
-    {"id": "together", "at_ms": 8900, "angle": "a", "right": "b"}
+    {"label": "Welcome", "at_ms": 1000, "angle": "a"},
+    {"label": "Answer", "at_ms": 4300, "angle": "b"},
+    {"at_ms": 8900, "angle": "a", "right": "b"}
   ],
   "omit_ms": [[7600, 8500]]
 }
@@ -89,13 +89,20 @@ clive-studio media work sync show.clive program.webm
 
 ### Revise the cut
 
-`show PROJECT --edit` prints exactly the JSON that `apply` accepts.
-For example, move the answer shot earlier using jq and preview the diff.
+`show PROJECT --edit` prints the accepted edit with Clive's shot IDs.
+Keep each `id` when changing its shot's time, camera or optional `label`.
+Labels can repeat. Omit `id` only for a **new** shot, including a duplicate
+of an existing shot. Leaving a shot out of the list deletes it. Clive
+rejects unknown and duplicate IDs when revising a project. Undo and redo
+restore the original IDs, and new shots never reuse retired IDs.
+
+For example, the answer in the project above has ID `shot-2`. Use jq to
+move just that shot earlier and preview the diff.
 Remove `--dry-run` and repeat the pipeline to commit the change.
 
 ```sh
 clive-studio media work show show.clive --edit |
-  jq '(.shots[] | select(.id == "answer") | .at_ms) = 4000' |
+  jq '(.shots[] | select(.id == "shot-2") | .at_ms) = 4000' |
   clive-studio media work apply show.clive 1 --dry-run
 ```
 
@@ -120,13 +127,22 @@ when the device, inode, size, modification time and change time still match.
 Use a local filesystem with reliable timestamps. CPU exports and `sync`
 read and hash the selected originals again.
 
-To start an alternative cut without carrying over the old history, pipe
-the edit into a new project.
+IDs belong to a single project. To start an alternative cut with fresh
+IDs and no history, pipe the edit into a new project at revision zero.
 
 ```sh
 clive-studio media work show show.clive --edit |
   clive-studio media work apply alternate.clive 0
 ```
+
+### Earlier projects
+
+Clive reads version 1 projects in memory and moves their old shot names
+into labels across the current edit and undo/redo history. Use `show --edit`
+to get the new IDs before revising a cut. The next saved edit writes
+version 2. To upgrade immediately without changing the edit, revision or
+undo stack, use the current revision from `show`, for example
+`clive-studio media work upgrade show.clive 4`.
 
 ### Timing and mix
 

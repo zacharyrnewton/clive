@@ -10,6 +10,7 @@ use std::{
 };
 
 const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
+const PROJECT_VERSION: u32 = 2;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -31,11 +32,24 @@ pub struct Source {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Shot {
-    pub id: String,
+    /// Keep the assigned ID when editing a shot. Omit it to create a new shot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// A display name that can change or repeat without affecting identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     pub at_ms: u64,
     pub angle: String,
     #[serde(default)]
     pub right: Option<String>,
+}
+
+fn shot_number(id: &str) -> Option<u64> {
+    let digits = id.strip_prefix("shot-")?;
+    if !matches!(digits.as_bytes().first(), Some(b'1'..=b'9')) {
+        return None;
+    }
+    digits.parse().ok()
 }
 
 /// A complete shot list on a shared source clock. All millisecond ranges are half open.
@@ -91,6 +105,8 @@ fn stamp(file: &File) -> io::Result<FileStamp> {
 pub struct Project {
     version: u32,
     pub revision: u64,
+    #[serde(default)]
+    last_shot_id: u64,
     current: Snapshot,
     #[serde(default)]
     undo: Vec<Snapshot>,
@@ -207,22 +223,28 @@ impl Edit {
         let mut ids = BTreeSet::new();
         let mut next = 0;
         for shot in &self.shots {
-            if shot.id.is_empty()
-                || !ids.insert(&shot.id)
-                || !self.sources.contains_key(&shot.angle)
+            if let Some(id) = &shot.id {
+                if shot_number(id).is_none() {
+                    return Err("omit id for new shots and use label for names".into());
+                }
+                if !ids.insert(id) {
+                    return Err(format!("duplicate shot ID {id}").into());
+                }
+            }
+            if !self.sources.contains_key(&shot.angle)
                 || shot
                     .right
                     .as_ref()
                     .is_some_and(|id| id == &shot.angle || !self.sources.contains_key(id))
             {
-                return Err(format!("invalid shot ID or angle at {}", shot.at_ms).into());
+                return Err(format!("invalid shot angle at {}", shot.at_ms).into());
             }
             if !(self.start_ms..self.end_ms).contains(&shot.at_ms)
                 || !(next..frames).contains(&self.frame(shot.at_ms))
             {
                 return Err(format!(
-                    "shot {} outside range or collapsed onto another frame",
-                    shot.id
+                    "shot at {} ms outside range or collapsed onto another frame",
+                    shot.at_ms
                 )
                 .into());
             }
@@ -420,20 +442,105 @@ impl Project {
         Ok(())
     }
 
-    /// Validate the saved edit and fingerprint keys without opening any media.
-    pub fn load(work: &Directory, name: &str) -> Result<Self> {
+    fn prepare_shots(&mut self) -> Result<()> {
+        let mut legacy_ids = BTreeMap::new();
+        for snapshot in std::iter::once(&mut self.current)
+            .chain(&mut self.undo)
+            .chain(&mut self.redo)
+        {
+            let mut ids = BTreeSet::new();
+            for shot in &mut snapshot.edit.shots {
+                let id = shot.id.as_mut().ok_or("missing saved shot ID")?;
+                if self.version == 1 {
+                    if id.is_empty() || shot.label.is_some() {
+                        return Err("invalid legacy shot".into());
+                    }
+                    let next = legacy_ids.len() as u64 + 1;
+                    let number = legacy_ids.entry(id.clone()).or_insert(next);
+                    shot.label = Some(std::mem::replace(id, format!("shot-{number}")));
+                }
+                let number = shot_number(id).ok_or("invalid saved shot ID")?;
+                if !ids.insert(number) || (self.version != 1 && number > self.last_shot_id) {
+                    return Err("inconsistent saved shot IDs".into());
+                }
+            }
+        }
+        if self.version == 1 {
+            self.last_shot_id = legacy_ids.len() as u64;
+            self.version = PROJECT_VERSION;
+        }
+        Ok(())
+    }
+
+    fn assign_shot_ids(&mut self, edit: &mut Edit) -> Result<()> {
+        let current: BTreeSet<_> = self
+            .current
+            .edit
+            .shots
+            .iter()
+            .filter_map(|s| s.id.as_ref())
+            .collect();
+        for shot in &mut edit.shots {
+            if self.revision == 0 || shot.id.is_none() {
+                self.last_shot_id = self.last_shot_id.checked_add(1).ok_or("shot ID limit")?;
+                shot.id = Some(format!("shot-{}", self.last_shot_id));
+            } else if let Some(id) = &shot.id
+                && !current.contains(id)
+            {
+                return Err(format!("unknown shot ID {id}, omit id for a new shot").into());
+            }
+        }
+        Ok(())
+    }
+
+    fn read(work: &Directory, name: &str) -> Result<(Self, bool)> {
         Self::check_name(name)?;
         let file = work.read(name)?;
         if file.metadata()?.len() > MAX_JSON_BYTES as u64 {
             return Err("project exceeds 16 MiB".into());
         }
-        let project: Self = serde_json::from_reader(std::io::BufReader::new(file))?;
-        if project.version != 1 || project.revision == 0 {
+        let mut project: Self = serde_json::from_reader(io::BufReader::new(file))?;
+        let legacy = project.version == 1;
+        if !matches!(project.version, 1 | PROJECT_VERSION) || project.revision == 0 {
             return Err("unsupported project version or revision".into());
         }
+        project.prepare_shots()?;
         project.edit().frames()?;
         project.current.check_fingerprints()?;
-        Ok(project)
+        Ok((project, legacy))
+    }
+
+    /// Load the project, converting legacy shot names in memory without writing to disk.
+    pub fn load(work: &Directory, name: &str) -> Result<Self> {
+        Ok(Self::read(work, name)?.0)
+    }
+
+    /// Save a legacy project in the current format without adding an edit or undo step.
+    pub fn upgrade(work: &Directory, name: &str, expected: u64) -> Result<bool> {
+        let _lock = work.lock()?;
+        let (project, legacy) = Self::read(work, name)?;
+        if project.revision != expected {
+            return Err(RevisionConflict(project.revision).into());
+        }
+        if legacy {
+            project.save(work, name, true, false)?;
+        }
+        Ok(legacy)
+    }
+
+    fn save(&self, work: &Directory, name: &str, replace: bool, dry: bool) -> Result<()> {
+        let data = serde_json::to_vec_pretty(self)?;
+        if data.len() > MAX_JSON_BYTES {
+            return Err("history exceeds 16 MiB, start a new project from the current edit".into());
+        }
+        if !dry {
+            work.publish(name, replace, |mut file| {
+                use io::Write;
+                file.write_all(&data)?;
+                Ok(())
+            })?;
+        }
+        Ok(())
     }
 
     pub fn edit(&self) -> &Edit {
@@ -466,7 +573,7 @@ impl Media {
         work: &Directory,
         name: &str,
         expected: u64,
-        change: Change,
+        mut change: Change,
         dry: bool,
     ) -> Result<Value> {
         let lock = work.lock()?;
@@ -475,9 +582,11 @@ impl Media {
             let Change::Apply(edit) = &change else {
                 return Err("start with apply".into());
             };
+            edit.frames()?;
             Project {
-                version: 1,
+                version: PROJECT_VERSION,
                 revision: 0,
+                last_shot_id: 0,
                 current: Snapshot::new(edit.clone()),
                 undo: vec![],
                 redo: vec![],
@@ -488,6 +597,9 @@ impl Media {
         };
         if project.revision != expected {
             return Err(RevisionConflict(project.revision).into());
+        }
+        if let Change::Apply(edit) = &mut change {
+            project.assign_shot_ids(edit)?;
         }
         let before = project.current;
         let restoring = matches!(change, Change::Undo | Change::Redo);
@@ -514,10 +626,9 @@ impl Media {
         after.inspect(self, src, &before)?;
         let old = &before.edit;
         let new = &after.edit;
-        let diff = |a: &Edit, b: &Edit| {
-            let previous: BTreeMap<_, _> = b.shots.iter().map(|s| (&s.id, s)).collect();
-            a.shots
-                .iter()
+        let diff = |a: &[Shot], b: &[Shot]| {
+            let previous: BTreeMap<_, _> = b.iter().map(|s| (&s.id, s)).collect();
+            a.iter()
                 .filter(|s| previous.get(&s.id) != Some(s))
                 .cloned()
                 .collect::<Vec<_>>()
@@ -526,12 +637,13 @@ impl Media {
             Ok(round(e.frames()?, 1000 * e.rate[1], e.rate[0]) as i64)
         };
         let old_duration = if expected == 0 { 0 } else { duration(old)? };
+        let old_shots: &[Shot] = if expected == 0 { &[] } else { &old.shots };
         project.revision = expected.checked_add(1).ok_or("revision limit")?;
         let delta = duration(new)? - old_duration;
         let report = json!({
             "revision":project.revision,"dry_run":dry,"frames":new.frames()?,
-            "duration_delta_ms":delta,"removed":diff(old,new),
-            "added":if expected==0{new.shots.clone()}else{diff(new,old)},
+            "duration_delta_ms":delta,"removed":diff(old_shots,&new.shots),
+            "added":diff(&new.shots,old_shots),
             "sources":new.sources,"omit_ms":new.omit_ms,"range_ms":[new.start_ms,new.end_ms],
             "size":new.size,"rate":new.rate,"fade_ms":new.fade_ms,"master_db":new.master_db
         });
@@ -543,17 +655,7 @@ impl Media {
             shots: new.shots.len(),
         });
         project.current = after;
-        let data = serde_json::to_vec_pretty(&project)?;
-        if data.len() > MAX_JSON_BYTES {
-            return Err("history exceeds 16 MiB, start a new project from the current edit".into());
-        }
-        if !dry {
-            work.publish(name, expected != 0, |mut file| {
-                use io::Write;
-                file.write_all(&data)?;
-                Ok(())
-            })?;
-        }
+        project.save(work, name, expected != 0, dry)?;
         drop(lock);
         Ok(report)
     }

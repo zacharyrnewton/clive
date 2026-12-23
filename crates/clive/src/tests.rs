@@ -64,8 +64,8 @@ fn edit() -> Edit {
         "omit_ms":[[3003,4004]],"fade_ms":25,
         "sources":{"a":{"file":"a.webm","gain_db":0},"b":{"file":"b.webm","gain_db":0,"offset_ms":200},
                    "title":{"file":"title.png","still":true}},
-        "shots":[{"id":"intro","at_ms":1001,"angle":"title"},{"id":"one","at_ms":1335,"angle":"a"},
-                 {"id":"two","at_ms":2002,"angle":"b"},{"id":"both","at_ms":4004,"angle":"a","right":"b"}]
+        "shots":[{"label":"intro","at_ms":1001,"angle":"title"},{"label":"answer","at_ms":1335,"angle":"a"},
+                 {"label":"answer","at_ms":2002,"angle":"b"},{"at_ms":4004,"angle":"a","right":"b"}]
     })).unwrap()
 }
 
@@ -136,16 +136,61 @@ fn invalid_edits_fail_before_decode() {
         assert!(error.to_string().contains(reason), "{field}: {error}");
     }
     let mut e = edit();
+    e.shots[0].id = Some("intro".into());
+    assert!(e.frames().unwrap_err().to_string().contains("label"));
+    e.shots[0].id = Some("shot-1".into());
     e.shots[1].id = e.shots[0].id.clone();
     assert!(
         e.frames()
             .unwrap_err()
             .to_string()
-            .contains("invalid shot ID")
+            .contains("duplicate shot ID")
     );
-    e.shots[1].id = "one".into();
+    e.shots[1].id = None;
     e.shots[1].at_ms = 1007;
     assert!(e.frames().unwrap_err().to_string().contains("collapsed"));
+}
+
+#[test]
+fn legacy_names_become_labels_across_history_without_an_edit() -> Result<()> {
+    let temp = Scratch::new();
+    let dir = Directory::open(&temp.0)?;
+    let name = "old.clive";
+    let snapshot = |names: [&str; 4]| {
+        let mut e = edit();
+        for (shot, name) in e.shots.iter_mut().zip(names) {
+            shot.id = Some(name.into());
+            shot.label = None;
+        }
+        json!({"edit":e, "sha256":{"a":"a","b":"b","title":"title"}})
+    };
+    let legacy = json!({
+        "version":1, "revision":4,
+        "current":snapshot(["intro","a","b","end"]),
+        "undo":[snapshot(["intro","b","early","end"])],
+        "redo":[snapshot(["intro","late","a","end"])]
+    });
+    let path = temp.0.join(name);
+    let original = serde_json::to_vec(&legacy)?;
+    fs::write(&path, &original)?;
+    let loaded = Project::load(&dir, name)?;
+    assert!(
+        Project::upgrade(&dir, name, 3)
+            .unwrap_err()
+            .is::<RevisionConflict>()
+    );
+    assert_eq!(fs::read(&path)?, original);
+    assert!(Project::upgrade(&dir, name, 4)?);
+    assert!(!Project::upgrade(&dir, name, 4)?);
+    assert_eq!(Project::load(&dir, name)?.edit(), loaded.edit());
+    let saved: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    assert_eq!(saved["revision"], 4);
+    assert_eq!(saved["last_shot_id"], 6);
+    let shots = &saved["current"]["edit"]["shots"];
+    assert_eq!(shots[1]["label"], "a");
+    assert_eq!(shots[1]["id"], saved["redo"][0]["edit"]["shots"][2]["id"]);
+    assert_eq!(shots[2]["id"], saved["undo"][0]["edit"]["shots"][1]["id"]);
+    Ok(())
 }
 
 impl Media {
@@ -269,15 +314,46 @@ fn multicam_render_and_preview() -> Result<()> {
     zero.shots[0].at_ms = 0;
     apply(zero, 0, true)?;
     assert!(!temp.0.join(name).exists());
-    apply(edit(), 0, false)?;
+    let proposed = apply(edit(), 0, true)?;
+    let saved = apply(edit(), 0, false)?;
+    assert_eq!(saved["removed"], json!([]));
+    assert_eq!(proposed["added"], saved["added"]);
+    let first = Project::load(&dir, name)?.edit().clone();
+    assert_eq!(first.shots[1].label, first.shots[2].label);
+    assert_ne!(first.shots[1].id, first.shots[2].id);
+    assert!(first.shots[3].label.is_none());
     assert!(
         apply(edit(), 0, false)
             .unwrap_err()
             .is::<RevisionConflict>()
     );
-    let mut next = edit();
+    let mut next = first.clone();
+    next.shots[0].id = Some("shot-999".into());
+    let error = apply(next, 1, false).unwrap_err();
+    assert!(error.to_string().contains("unknown shot ID"));
+    let mut next = first.clone();
     next.shots[0].angle = "b".into();
-    apply(next.clone(), 1, false)?;
+    next.shots[0].label = Some("answer".into());
+    next.shots[1].at_ms = 1500;
+    next.shots.insert(
+        2,
+        Shot {
+            id: None,
+            label: None,
+            at_ms: 1800,
+            angle: "a".into(),
+            right: None,
+        },
+    );
+    apply(next, 1, false)?;
+    let next = Project::load(&dir, name)?.edit().clone();
+    for (before, after) in first
+        .shots
+        .iter()
+        .zip(next.shots.iter().filter(|s| s.at_ms != 1800))
+    {
+        assert_eq!(before.id, after.id);
+    }
     assert_eq!(
         apply(edit(), 1, false)
             .unwrap_err()
@@ -287,17 +363,22 @@ fn multicam_render_and_preview() -> Result<()> {
         2
     );
     media.change(&dir, &dir, name, 2, Change::Undo, false)?;
-    assert_eq!(Project::load(&dir, name)?.edit(), &edit());
+    assert_eq!(Project::load(&dir, name)?.edit(), &first);
     media.change(&dir, &dir, name, 3, Change::Redo, false)?;
     assert_eq!(Project::load(&dir, name)?.edit(), &next);
     media.change(&dir, &dir, name, 4, Change::Undo, false)?;
-    apply(edit(), 5, false)?;
+    let error = apply(next.clone(), 5, false).unwrap_err();
+    assert!(error.to_string().contains("unknown shot ID"));
+    let mut branch = first.clone();
+    branch.shots[0].id = None;
+    apply(branch, 5, false)?;
     assert!(
         media
             .change(&dir, &dir, name, 6, Change::Redo, false)
             .is_err()
     );
     let project = Project::load(&dir, name)?;
+    assert_ne!(project.edit().shots[0].id, next.shots[2].id);
     let mut damaged = serde_json::to_value(&project)?;
     damaged["undo"][0]["sha256"]["extra"] = json!("stale");
     let copy = "damaged.clive";

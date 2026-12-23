@@ -11,6 +11,7 @@ const USAGE: &str = "clive-studio MEDIA_DIR WORK_DIR <command>
   doctor
   apply PROJECT REVISION [EDIT.json|-] [--dry-run]
   undo|redo PROJECT REVISION [--dry-run]
+  upgrade PROJECT REVISION
   show PROJECT [--edit]
   render PROJECT preview|cpu-fallback OUT.webm [FIRST_FRAME END_FRAME]
   probe FILE
@@ -22,7 +23,8 @@ const USAGE: &str = "clive-studio MEDIA_DIR WORK_DIR <command>
   transcribe FILE TIME_MS LENGTH_MS OUT.srt
 
 Use a .clive project filename. Omit EDIT.json or pass - to read one edit from stdin.
-Use show PROJECT --edit to print just the JSON accepted by apply.";
+Use show PROJECT --edit to print just the JSON accepted by apply.
+Omit id for new shots. Keep assigned IDs when editing. Labels are optional and may repeat.";
 
 fn execute(args: &[String]) -> Result<Value> {
     if args == ["doctor"] {
@@ -33,6 +35,11 @@ fn execute(args: &[String]) -> Result<Value> {
     };
     let src = Directory::open(Path::new(media))?;
     let dst = Directory::open(Path::new(work))?;
+    if let ("upgrade", [name, rev]) = (cmd.as_str(), rest) {
+        let revision = rev.parse()?;
+        let upgraded = Project::upgrade(&dst, name, revision)?;
+        return Ok(json!({"revision":revision, "upgraded":upgraded}));
+    }
     if let ("show", [name, flags @ ..]) = (cmd.as_str(), rest) {
         if !flags.is_empty() && flags != ["--edit"] {
             return Err(USAGE.into());
@@ -121,7 +128,7 @@ fn main() -> ExitCode {
                     "revision_conflict",
                     "Run show and reconcile your edit with the current revision.",
                 ),
-                "apply" | "undo" | "redo" => (
+                "apply" | "undo" | "redo" | "upgrade" => (
                     "edit_failed",
                     "Check the edit and current revision with show.",
                 ),
