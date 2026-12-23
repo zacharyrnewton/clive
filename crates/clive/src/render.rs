@@ -1,4 +1,4 @@
-use crate::{Directory, Edit, Media, Project, Result};
+use crate::{Directory, Edit, GainPoint, Media, Project, Result};
 use command_fds::{CommandFdExt, FdMapping};
 use serde_json::{Value, json};
 use std::{
@@ -10,11 +10,12 @@ use std::{
     time::Instant,
 };
 
-/// Both presets encode VP9 and Opus. Preview limits the picture width to 640 pixels.
+/// WebM with VP9 and Opus (preview width up to 640), or a mono 24-bit WAV master.
 #[derive(Clone, Copy, Debug)]
 pub enum Preset {
     Preview,
     CpuFallback,
+    Wav,
 }
 
 struct Camera {
@@ -87,11 +88,33 @@ pub(crate) fn camera_seek(first: u64, [n, d]: [u64; 2]) -> (u64, u64) {
     (skip * 1000 * d / n, first - skip)
 }
 
+fn envelope(points: &[GainPoint], start: u64) -> String {
+    match points {
+        [point] => format!("{:.8}", point.db),
+        [a, b] => format!(
+            "lerp({:.8},{:.8},clip((n-{})/{},0,1))",
+            a.db,
+            b.db,
+            a.at_sample - start,
+            b.at_sample - a.at_sample
+        ),
+        _ => {
+            let mid = points.len() / 2;
+            format!(
+                "if(lt(n,{}),{},{})",
+                points[mid].at_sample - start,
+                envelope(&points[..=mid], start),
+                envelope(&points[mid..], start)
+            )
+        }
+    }
+}
+
 fn splice(edit: &Edit, filters: &mut String) {
-    if edit.omit_ms.is_empty() {
+    let spans = edit.audio_spans();
+    if spans.len() == 1 {
         return;
     }
-    let spans = edit.audio_spans(48000);
     filters.push_str(&format!(",asplit={}", spans.len()));
     for i in 0..spans.len() {
         filters.push_str(&format!("[branch{i}]"));
@@ -102,10 +125,10 @@ fn splice(edit: &Edit, filters: &mut String) {
         filters.push_str(&format!(
             ";[branch{i}]atrim=start_sample={start}:end_sample={end},asetpts=PTS-STARTPTS"
         ));
-        if i > 0 {
+        if i > 0 && ramp > 0 {
             filters.push_str(&format!(",afade=in:ss=0:ns={ramp}"));
         }
-        if i + 1 < spans.len() {
+        if i + 1 < spans.len() && ramp > 0 {
             filters.push_str(&format!(",afade=out:ss={}:ns={ramp}", length - ramp));
         }
         filters.push_str(&format!("[part{i}]"));
@@ -191,6 +214,7 @@ impl Media {
     ) -> Result<Command> {
         let [w, h] = edit.size;
         let [n, d] = edit.rate;
+        let wav = matches!(preset, Preset::Wav);
         let mut cmd = self.tool("ffmpeg");
         cmd.args([
             "-hide_banner",
@@ -200,80 +224,122 @@ impl Media {
             "-nostdin",
             "-filter_complex_threads",
             "4",
-            "-f",
-            "rawvideo",
-            "-pixel_format",
-            "yuv420p",
-            "-video_size",
-            &format!("{w}x{h}"),
-            "-framerate",
-            &format!("{n}/{d}"),
-            "-colorspace",
-            "bt709",
-            "-color_trc",
-            "bt709",
-            "-color_primaries",
-            "bt709",
-            "-i",
-            "pipe:0",
         ]);
+        if !wav {
+            cmd.args([
+                "-f",
+                "rawvideo",
+                "-pixel_format",
+                "yuv420p",
+                "-video_size",
+                &format!("{w}x{h}"),
+                "-framerate",
+                &format!("{n}/{d}"),
+                "-colorspace",
+                "bt709",
+                "-color_trc",
+                "bt709",
+                "-color_primaries",
+                "bt709",
+                "-i",
+                "pipe:0",
+            ]);
+        }
         let mut mappings = vec![];
         let mut filters = String::new();
         let mut labels = String::new();
-        let first = edit.samples(range.first);
-        let end = edit.samples(range.end);
-        let total = edit.samples(edit.frames()?);
+        let (first, end) = if wav {
+            (range.first, range.end)
+        } else {
+            (edit.samples(range.first), edit.samples(range.end))
+        };
+        let total = edit.sample_count()?;
         let count = microphones.len();
         for (id, file) in microphones {
             let s = &edit.sources[id];
             let gain = s.gain_db.unwrap();
-            let index = mappings.len() + 1;
-            let fd = index as i32 + 2;
+            let index = mappings.len() + usize::from(!wav);
+            let fd = mappings.len() as i32 + 3;
             mappings.push(FdMapping {
                 parent_fd: file.into(),
                 child_fd: fd,
             });
-            let start = edit.start_ms.checked_add_signed(s.offset_ms).unwrap();
-            cmd.args([
-                "-threads",
-                "2",
-                "-protocol_whitelist",
-                "fd",
-                "-ss",
-                &format!("{start}ms"),
-                "-fd",
-                &fd.to_string(),
-                "-i",
-                "fd:",
-            ]);
-            filters.push_str(&format!("[{index}:a:0]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=mono,highpass=f=70,volume={gain}dB,acompressor=threshold=0.12:ratio=2.5:attack=8:release=180:makeup=1.4[a{index}];"));
+            cmd.args(["-threads", "2", "-protocol_whitelist", "fd"]);
+            let start = s.first_sample(edit);
+            if edit.audio.is_none() {
+                cmd.args(["-ss", &format!("{}ms", start / 48)]);
+            }
+            cmd.args(["-fd", &fd.to_string(), "-i", "fd:"]);
+            filters.push_str(&format!(
+                "[{index}:a:0]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=mono"
+            ));
+            if edit.audio.is_some() {
+                if start < 0 {
+                    filters.push_str(&format!(",adelay={}S", -start));
+                } else {
+                    filters.push_str(&format!(",atrim=start_sample={start},asetpts=PTS-STARTPTS"));
+                }
+                if s.pad_silence {
+                    filters.push_str(&format!(",apad=whole_len={}", edit.uncut_samples()));
+                }
+            }
+            filters.push_str(&format!(",highpass=f=70,volume={gain:.8}dB"));
+            if !s.gain_points.is_empty() {
+                let db = envelope(&s.gain_points, edit.start_sample());
+                filters.push_str(&format!(",aeval='val(0)*pow(10,({db})/20)':c=same"));
+            }
+            filters.push_str(&format!(
+                ",acompressor=threshold=0.12:ratio=2.5:attack=8:release=180:makeup=1.4[a{index}];"
+            ));
             labels.push_str(&format!("[a{index}]"));
         }
         cmd.fd_mappings(mappings)?;
-        filters.push_str(&format!("{labels}amix=inputs={count}:normalize=0:duration=shortest,volume={}dB,alimiter=limit=0.72:level=0:latency=1",edit.master_db));
+        filters.push_str(&format!("{labels}amix=inputs={count}:normalize=0:duration=shortest,volume={:.8}dB,alimiter=limit=0.72:level=0:latency=1",edit.master_db));
         splice(edit, &mut filters);
-        let mut video = String::from("[0:v]format=yuv420p");
-        if edit.fade_ms > 0 {
-            let fade = edit.fade_ms * 48;
+        let fade = edit.fade_ms * 48;
+        if fade > 0 {
             filters.push_str(&format!(
                 ",afade=t=in:ss=0:ns={fade},afade=t=out:ss={}:ns={fade}",
                 total.saturating_sub(fade)
             ));
-            let start = (total - fade) as f64 / 48000.;
-            video.push_str(&format!(",setpts=PTS+{},fade=in:st=0:d={}ms,fade=out:st={start:.6}:d={}ms,setpts=PTS-STARTPTS",range.first,edit.fade_ms,edit.fade_ms));
         }
         filters.push_str(&format!(
-            ",atrim=start_sample={first}:end_sample={end},asetpts=PTS-STARTPTS[mix];{video}"
+            ",atrim=start_sample={first}:end_sample={end},asetpts=PTS-STARTPTS[mix]"
         ));
         let (speed, quality) = match preset {
-            Preset::Preview => {
-                if w > 640 {
-                    filters.push_str(",scale=640:-2");
-                }
-                ("7", "34")
+            Preset::Wav => {
+                cmd.args([
+                    "-filter_complex",
+                    &filters,
+                    "-map",
+                    "[mix]",
+                    "-map_metadata",
+                    "-1",
+                    "-map_chapters",
+                    "-1",
+                    "-c:a",
+                    "pcm_s24le",
+                    "-ar",
+                    "48000",
+                    "-rf64",
+                    "auto",
+                    "-f",
+                    "wav",
+                    "fd:",
+                ]);
+                return Ok(cmd);
             }
+            Preset::Preview => ("7", "34"),
             Preset::CpuFallback => ("4", "25"),
         };
+        filters.push_str(";[0:v]format=yuv420p");
+        if fade > 0 {
+            let start = (total - fade) as f64 / 48000.;
+            filters.push_str(&format!(",setpts=PTS+{},fade=in:st=0:d={}ms,fade=out:st={start:.6}:d={}ms,setpts=PTS-STARTPTS",range.first,edit.fade_ms,edit.fade_ms));
+        }
+        if matches!(preset, Preset::Preview) && w > 640 {
+            filters.push_str(",scale=640:-2");
+        }
         filters.push_str("[picture]");
         cmd.args([
             "-filter_complex",
@@ -317,7 +383,8 @@ impl Media {
         Ok(cmd)
     }
 
-    /// Render a complete project or a half-open output frame range after omissions.
+    /// Render a complete project or a half-open range after omissions.
+    /// WAV ranges use 48 kHz samples. Both WebM presets use picture frames.
     /// Supply a fresh, seekable read/write file from [Directory::create].
     pub fn render(
         &self,
@@ -330,6 +397,29 @@ impl Media {
         let timer = Instant::now();
         self.doctor()?;
         let edit = project.edit();
+        if matches!(preset, Preset::Wav) {
+            let total = edit.sample_count()?;
+            let [first, end] = span.unwrap_or([0, total]);
+            if first >= end || end > total {
+                return Err("invalid WAV sample range".into());
+            }
+            let mut microphones = BTreeMap::new();
+            for (id, s) in &edit.sources {
+                if s.gain_db.is_some() {
+                    microphones.insert(id, project.original(src, id, false)?);
+                }
+            }
+            let mut cmd = self.encoder(edit, microphones, &Range { first, end }, preset)?;
+            crate::run(cmd.stdout(output.try_clone()?))?;
+            output.rewind()?;
+            let samples = self.verify_samples(output, end - first)?;
+            return Ok(
+                json!({"revision":project.revision, "samples":samples, "elapsed_ms":timer.elapsed().as_millis()}),
+            );
+        }
+        if edit.audio.is_some() {
+            return Err("choose wav for an audio-only edit".into());
+        }
         let total = edit.frames()?;
         let [first, end] = span.unwrap_or([0, total]);
         if first >= end || end > total {
@@ -426,17 +516,21 @@ impl Media {
             return Err(format!("VP9/Opus encode failed: {errors}").into());
         }
         output.rewind()?;
+        let samples = self.verify_samples(output, edit.samples(end) - edit.samples(first))?;
+        Ok(json!({
+            "revision":project.revision,"frames":end-first,"samples":samples,
+            "elapsed_ms":timer.elapsed().as_millis()
+        }))
+    }
+
+    fn verify_samples(&self, output: File, expected: u64) -> Result<u64> {
         let samples = self.audio_length(output)?;
-        let expected = edit.samples(end) - edit.samples(first);
         if samples != expected {
             return Err(format!(
                 "decoded {samples} audio samples, expected {expected}. Check microphone coverage"
             )
             .into());
         }
-        Ok(json!({
-            "revision":project.revision,"frames":end-first,"samples":samples,
-            "elapsed_ms":timer.elapsed().as_millis()
-        }))
+        Ok(samples)
     }
 }

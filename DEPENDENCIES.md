@@ -1,7 +1,7 @@
 # Development dependency inventory
 
-This is a source build. No media, models or third-party executables are
-checked into the repository. Review actual platform builds before distribution.
+This is a source build. No production media, models or third-party executables
+are checked into the repository. Review actual platform builds before distribution.
 
 ## Rust
 
@@ -35,14 +35,42 @@ are disabled. The only protocols are fd and pipe. Replace a compatible library
 in the local bundle's lib directory or select a rebuilt bundle using
 `CLIVE_BUNDLE`. Reverse engineering for debugging such changes is permitted.
 
+The build enables available decoders and parsers within these constraints.
+It checks FFmpeg's generated license before compiling. Demuxers are limited
+to selected local formats. Encoders, muxers, filters and protocols remain
+explicitly selected. Review the generated component lists on FFmpeg upgrades.
+
+Audio production uses FFmpeg's native FLAC reader, parser and decoder,
+24-bit PCM encoder, WAV/RF64 muxer and audio filters. The synthetic
+benchmark also uses its native FLAC and AAC encoders and FLAC and MP4
+muxers. These features use the same pinned source and shared-library
+license. Include AAC encoding in the platform patent review.
+
 Development builds use platform development packages. The local Linux build
 used [libvpx](https://chromium.googlesource.com/webm/libvpx/) 1.17.0 for VP9,
 [Opus](https://opus-codec.org/) 1.6.1 for audio (both BSD-3-Clause, retain
 notices and disclaimers, no endorsement) and [zlib](https://zlib.net/) API
 1.4 for PNG (Zlib, preserve the notice and mark modified source).
+For CPU AV1 decoding, FFmpeg links the platform's shared
+[dav1d](https://code.videolan.org/videolan/dav1d) library (1.5.5 in the local
+Linux build, BSD-2-Clause). Preserve its copyright, conditions and disclaimer
+in binary distribution materials and in redistributed source.
+
+dav1d also includes the [Alliance for Open Media Patent License 1.0](https://code.videolan.org/videolan/dav1d/-/raw/1.5.5/doc/PATENTS).
+When relying on that grant, make Necessary Claims available under its terms
+and reproduce the license with the implementation. Section 1.2.1 specifies
+the source root for source distributions and accompanying written materials
+such as legal notices for binaries. Review these terms before distribution.
+
+The input regression test contains an original 24-byte AV1 keyframe.
+It was encoded once from a 64 × 64 YUV420p frame filled with 128 using
+[libaom](https://aomedia.googlesource.com/aom/) 3.15.3 at CRF 0. Its source
+license is BSD-2-Clause, with a separate Alliance for Open Media Patent
+License 1.0. Clive does not link or distribute libaom.
+
 NASM 3.02 is a build-only assembler (BSD-2-Clause). CI package versions
 can differ. Before shipping, verify actual linkage, source provenance,
-patents and codec terms, especially H.264, HEVC and AAC decoding. Include
+patents and codec terms across the enabled decoders and encoders. Include
 matching sources, licenses, patches, instructions, checksums, required
 notices and replacement tests for each platform. Generate release notices
 from the actual binaries after licensing review.

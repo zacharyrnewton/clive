@@ -3,7 +3,9 @@ mod project;
 mod render;
 mod workspace;
 
-pub use project::{Batch, Change, Edit, Project, RevisionConflict, Shot, Source};
+pub use project::{
+    AudioTimeline, Batch, Change, Edit, GainPoint, Project, RevisionConflict, Shot, Source,
+};
 pub use render::Preset;
 pub use workspace::Directory;
 
@@ -22,6 +24,23 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + S
 /// Local inspection and editing operations backed by a verified media bundle.
 pub struct Media {
     root: PathBuf,
+}
+
+fn input_codec(line: &str) -> Option<&str> {
+    let mut fields = line.split_whitespace();
+    if !matches!(fields.next()?.as_bytes(), [b'A' | b'V', _, _, b'.', _, _]) {
+        return None;
+    }
+    let decoder = fields.next()?;
+    let codec = line
+        .strip_suffix(')')
+        .and_then(|s| s.rsplit_once(" (codec "))
+        .map_or(decoder, |(_, name)| name);
+    match codec {
+        "=" | "anull" | "vnull" | "wrapped_avframe" | "wavesynth" => None,
+        "av1" if decoder != "libdav1d" => None,
+        _ => Some(codec),
+    }
 }
 
 impl Media {
@@ -101,12 +120,13 @@ impl Media {
     }
 
     fn decodable(&self) -> Result<BTreeSet<String>> {
-        let codecs =
-            String::from_utf8(run(self.tool("ffmpeg").args(["-hide_banner", "-codecs"]))?)?;
-        Ok(codecs
+        let decoders = String::from_utf8(run(self
+            .tool("ffmpeg")
+            .args(["-hide_banner", "-decoders"]))?)?;
+        Ok(decoders
             .lines()
-            .filter(|line| line.trim_start().starts_with('D'))
-            .filter_map(|line| line.split_whitespace().nth(1).map(str::to_owned))
+            .filter_map(input_codec)
+            .map(str::to_owned)
             .collect())
     }
 
@@ -115,8 +135,8 @@ impl Media {
         let entries = concat!(
             "format=duration,start_time,size,format_name:",
             "stream=index,codec_type,codec_name,width,height,pix_fmt,start_time,duration,",
-            "time_base,r_frame_rate,avg_frame_rate,sample_rate,channels,nb_frames,",
-            "color_space,color_range,color_transfer,color_primaries,sample_aspect_ratio"
+            "time_base,r_frame_rate,avg_frame_rate,sample_rate,channels,nb_frames,duration_ts,bits_per_sample,bits_per_raw_sample,",
+            "color_space,color_range,color_transfer,color_primaries,sample_aspect_ratio,field_order"
         );
         let data = run(self.tool("ffprobe").stdin(source).args([
             "-v",
@@ -263,24 +283,48 @@ impl Media {
         Ok(())
     }
 
-    /// Verify both render presets and report local speech file availability.
+    /// Verify the bundle and report input formats, audio and video codecs,
+    /// export presets, encoders and local speech file availability.
     pub fn doctor(&self) -> Result<Value> {
+        let input_codecs = self.decodable()?;
+        for codec in "flac pcm_s24be alac vorbis prores dnxhd av1".split_whitespace() {
+            if !input_codecs.contains(codec) {
+                return Err(format!(
+                    "missing {codec} decoder in media bundle, run scripts/build-media"
+                )
+                .into());
+            }
+        }
+        let mut input_formats = BTreeSet::new();
         for (option, required) in [
-            ("-encoders", "libvpx-vp9 libopus"),
+            ("-encoders", "libvpx-vp9 libopus pcm_s24le"),
+            (
+                "-demuxers",
+                "mov matroska mp3 flac wav aiff caf ogg avi mxf mpegts ivf",
+            ),
+            ("-muxers", "wav"),
             ("-bsfs", "vp9_superframe"),
             (
                 "-filters",
-                "scale pad format fps trim setpts atrim asetpts aresample aformat highpass volume acompressor alimiter amix asplit afade concat fade astats",
+                "scale pad format fps trim setpts atrim asetpts aresample aformat highpass volume acompressor alimiter amix asplit afade aeval adelay apad concat fade astats ebur128 blackdetect freezedetect",
             ),
         ] {
             let listing =
                 String::from_utf8(run(self.tool("ffmpeg").args(["-hide_banner", option]))?)?;
+            let names = listing.lines().filter_map(|line| match option {
+                "-bsfs" => Some(line),
+                "-demuxers" => line.strip_prefix(" D  ")?.split_whitespace().next(),
+                _ => line.split_whitespace().nth(1),
+            });
+            if option == "-demuxers" {
+                input_formats.extend(names.clone().map(str::to_owned));
+            }
+            let available: BTreeSet<_> = names.flat_map(|name| name.split(',')).collect();
             for item in required.split_whitespace() {
-                if !listing.split_whitespace().any(|name| name == item) {
-                    return Err(format!(
-                        "missing {item} for both presets, run scripts/build-media"
-                    )
-                    .into());
+                if !available.contains(item) {
+                    return Err(
+                        format!("missing {item} in media bundle, run scripts/build-media").into(),
+                    );
                 }
             }
         }
@@ -289,9 +333,11 @@ impl Media {
             .is_some_and(|dir| {
                 dir.join("whisper-cli").is_file() && dir.join("small.en.bin").is_file()
             });
-        Ok(
-            json!({"ffmpeg":"8.1.4","presets":["preview","cpu-fallback"],"encoders":["libvpx-vp9","libopus"],"speech_files":speech}),
-        )
+        Ok(json!({
+            "ffmpeg":"8.1.4", "input_codecs":input_codecs, "input_formats":input_formats,
+            "presets":["preview","cpu-fallback","wav"],
+            "encoders":["libvpx-vp9","libopus","pcm_s24le"], "speech_files":speech
+        }))
     }
 }
 

@@ -96,10 +96,21 @@ impl Media {
         Ok(json!(alignment(&a, &b, radius_ms, center_ms)))
     }
 
+    /// Search the other file for a shared half-second at the given time, or one per minute.
+    /// Positive lag means later in the other file. Check uncertainty before using a match.
+    pub fn align(&self, reference: File, other: File, at_ms: Option<usize>) -> Result<Value> {
+        let a = self.waveform(reference)?;
+        let b = self.waveform(other)?;
+        Ok(json!(discover(&a, &b, at_ms)?))
+    }
+
     /// Compare each edited microphone to a complete export at sampled positions.
     pub fn sync(&self, project: &Project, media: &Directory, export: File) -> Result<Value> {
         let edit = project.edit();
-        let expected = edit.samples(edit.frames()?);
+        let expected = edit.sample_count()?;
+        if expected > 7200 * 48000 {
+            return Err("sync supports up to two hours of output".into());
+        }
         let mix = self.waveform(export)?;
         let mut tracks = serde_json::Map::new();
         for (id, source) in &edit.sources {
@@ -107,16 +118,23 @@ impl Media {
                 continue;
             }
             let audio = self.waveform(project.original(media, id, false)?)?;
-            let start =
-                edit.start_ms.checked_add_signed(source.offset_ms).unwrap() as usize * HZ / 1000;
             let mut reference = Vec::new();
-            for [from, to] in edit.audio_spans(HZ as u64) {
-                let first = start + from as usize;
-                let mut last = start + to as usize;
-                if last == audio.len() + 1 {
-                    last -= 1;
+            let mut kept = 0;
+            for [from, to] in edit.audio_spans() {
+                let start = source.first_sample(edit) + from as i64;
+                let first = start.div_euclid(6) + i64::from(start.rem_euclid(6) >= 3);
+                kept += to - from;
+                let end = crate::project::round(kept, 1, 6) as usize;
+                let length = end - reference.len();
+                let last = first + length as i64;
+                if !source.pad_silence && (first < 0 || last > audio.len() as i64 + 1) {
+                    return Err("microphone ends early".into());
                 }
-                reference.extend_from_slice(audio.get(first..last).ok_or("microphone ends early")?);
+                let offset = reference.len() + (-first).clamp(0, length as i64) as usize;
+                reference.resize(end, 0.);
+                let block = &audio[first.clamp(0, audio.len() as i64) as usize
+                    ..last.clamp(0, audio.len() as i64) as usize];
+                reference[offset..offset + block.len()].copy_from_slice(block);
             }
             tracks.insert(id.clone(), json!(alignment(&reference, &mix, 100, 0)));
         }
@@ -207,15 +225,55 @@ impl Media {
     }
 }
 
-fn correlation(a: &[f32], b: &[f32]) -> f64 {
+fn correlation(a: &[f32], b: &[f32], center: bool) -> f64 {
     let (mut xy, mut xx, mut yy) = (0., 0., 0.);
+    let (mut sx, mut sy) = (0., 0.);
     for (&x, &y) in a.iter().zip(b) {
         let (x, y) = (f64::from(x), f64::from(y));
+        sx += x;
+        sy += y;
         xy += x * y;
         xx += x * x;
         yy += y * y;
     }
+    if center {
+        let n = a.len() as f64;
+        xy -= sx * sy / n;
+        xx = (xx - sx * sx / n).max(0.);
+        yy = (yy - sy * sy / n).max(0.);
+    }
     xy / (xx * yy).sqrt().max(1e-10)
+}
+
+const WINDOW: usize = HZ / 2;
+const STEP: usize = HZ / 100;
+
+fn loud_windows(a: &[f32], first: usize, end: usize) -> impl Iterator<Item = usize> + '_ {
+    (first..end).step_by(HZ * 60).filter_map(move |start| {
+        let stop = (start + HZ * 60).min(end);
+        let (i, level) = a[start..stop]
+            .as_chunks::<WINDOW>()
+            .0
+            .iter()
+            .map(|x| rms(x))
+            .enumerate()
+            .max_by(|x, y| x.1.total_cmp(&y.1))?;
+        (level >= 1e-5).then_some(start + i * WINDOW)
+    })
+}
+
+fn best_match(block: &[f32], b: &[f32], center: usize, radius: usize) -> (usize, f64) {
+    let last = (center + radius).min(b.len() - block.len());
+    (center.saturating_sub(radius)..=last)
+        .map(|n| (n, correlation(block, &b[n..n + block.len()], false)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap()
+}
+
+fn evidence(at: usize, (offset, score): (usize, f64)) -> Value {
+    let lag = offset as i64 - at as i64;
+    json!({"at_ms":at*1000/HZ,"lag_ms":lag as f64*1000./HZ as f64,
+           "lag_samples":lag * 6,"correlation":(score*1000.).round()/1000.})
 }
 
 fn alignment(a: &[f32], b: &[f32], radius_ms: usize, center_ms: i64) -> Vec<Value> {
@@ -223,31 +281,76 @@ fn alignment(a: &[f32], b: &[f32], radius_ms: usize, center_ms: i64) -> Vec<Valu
     let shift = (center_ms * HZ as i64 / 1000) as isize;
     let first = (-shift).max(0) as usize;
     let end = a.len().min(b.len().saturating_add_signed(-shift));
-    let mut result = vec![];
-    for start in (first..end).step_by(HZ * 60) {
-        let stop = (start + HZ * 60).min(end);
-        let Some((i, block)) = a[start..stop]
-            .as_chunks::<{ HZ / 2 }>()
+    loud_windows(a, first, end)
+        .map(|at| {
+            let center = at.checked_add_signed(shift).unwrap();
+            evidence(at, best_match(&a[at..at + WINDOW], b, center, radius))
+        })
+        .collect()
+}
+
+fn discover(a: &[f32], b: &[f32], at_ms: Option<usize>) -> Result<Vec<Value>> {
+    if a.len().min(b.len()) < WINDOW {
+        return Err("alignment requires half a second of audio in each file".into());
+    }
+    let windows = if let Some(ms) = at_ms {
+        let at = ms
+            .checked_mul(HZ / 1000)
+            .filter(|&at| at <= a.len() - WINDOW)
+            .ok_or("choose a half second within the reference")?;
+        vec![at]
+    } else {
+        loud_windows(a, 0, a.len()).collect()
+    };
+    let envelope = |wave: &[f32]| {
+        wave.as_chunks::<STEP>()
             .0
             .iter()
-            .enumerate()
-            .max_by(|(_, x), (_, y)| rms(*x).total_cmp(&rms(*y)))
-        else {
-            continue;
-        };
-        let at = start + i * HZ / 2;
-        if rms(block) < 1e-5 {
-            continue;
+            .map(|x| rms(x).sqrt() as f32)
+            .collect::<Vec<_>>()
+    };
+    let levels = envelope(b);
+    let mut result = vec![];
+    for at in windows {
+        let block = &a[at..at + WINDOW];
+        let mut matches: Vec<(usize, f64)> = vec![];
+        for margin in [HZ, 0] {
+            let first = at.saturating_sub(margin);
+            let stop = (at + WINDOW + margin).min(a.len());
+            if stop - first > b.len() {
+                continue;
+            }
+            let pattern = envelope(&a[first..stop]);
+            let mut peaks: Vec<_> = levels
+                .windows(pattern.len())
+                .enumerate()
+                .map(|(i, window)| {
+                    (
+                        (i * STEP + at - first).min(b.len() - WINDOW),
+                        correlation(&pattern, window, true),
+                    )
+                })
+                .collect();
+            for _ in 0..6 {
+                let Some(&(center, _)) = peaks.iter().max_by(|a, b| a.1.total_cmp(&b.1)) else {
+                    break;
+                };
+                peaks.retain(|(n, _)| n.abs_diff(center) > HZ / 10);
+                matches.push(best_match(block, b, center, STEP * 2));
+            }
         }
-        let center = at.checked_add_signed(shift).unwrap();
-        let last = (center + radius).min(b.len() - block.len());
-        let (offset, score) = (center.saturating_sub(radius)..=last)
-            .map(|n| (n, correlation(block, &b[n..n + block.len()])))
-            .max_by(|a, b| a.1.total_cmp(&b.1))
-            .unwrap();
-        result.push(json!({"at_ms":at*1000/HZ,"lag_ms":(offset as f64-at as f64)*1000./HZ as f64,"correlation":(score*1000.).round()/1000.}));
+        matches.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
+        let best = matches[0];
+        let mut row = evidence(at, best);
+        row["uncertain"] = json!(
+            best.1 < 0.55
+                || matches
+                    .iter()
+                    .any(|&(at, score)| best.0.abs_diff(at) >= STEP && best.1 - score < 0.08)
+        );
+        result.push(row);
     }
-    result
+    Ok(result)
 }
 
 #[cfg(test)]

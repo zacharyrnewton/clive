@@ -17,13 +17,18 @@ cd "ffmpeg-$version"
 ./configure --prefix="$prefix" --disable-gpl --disable-nonfree --disable-version3 \
     --enable-shared --disable-static --disable-autodetect --disable-network --disable-iconv \
     --disable-everything --disable-debug --disable-doc --disable-ffplay \
-    --enable-libvpx --enable-libopus --enable-zlib \
+    --enable-libvpx --enable-libopus --enable-libdav1d --enable-zlib \
     --enable-protocol=pipe,fd \
-    --enable-demuxer=mov,matroska,wav,mp3,image_png_pipe,image_jpeg_pipe,rawvideo,pcm_f32le \
-    --enable-bsf=vp9_superframe --enable-indev=lavfi --enable-muxer=null,webm,wav,pcm_f32le,rawvideo,image2pipe \
-    --enable-decoder=h264,hevc,vp8,vp9,aac,opus,mp3float,pcm_s16le,pcm_s24le,pcm_f32le,png,mjpeg,rawvideo \
-    --enable-encoder=wrapped_avframe,libvpx_vp9,libopus,pcm_s16le,pcm_f32le,png,rawvideo \
-    --enable-parser=h264,hevc,vp9,opus,aac,mpegaudio,png,mjpeg \
-    --enable-filter=scale,pad,format,fps,setsar,trim,setpts,atrim,asetpts,aresample,aformat,transpose,hflip,vflip,rotate,ebur128,astats,blackdetect,freezedetect,highpass,volume,alimiter,acompressor,afade,amix,asplit,concat,fade,crop,sine
+    --enable-decoders --enable-parsers \
+    --enable-demuxer=mov,matroska,avi,asf,flv,mxf,dv,mpegps,mpegts,ivf,yuv4mpegpipe \
+    --enable-demuxer=wav,w64,aiff,caf,au,flac,mp3,ogg,aac,loas,ac3,eac3,dts,amr,ape,wv,tta \
+    --enable-demuxer=image_png_pipe,image_jpeg_pipe,rawvideo,pcm_f32le \
+    --enable-bsf=vp9_superframe --enable-indev=lavfi --enable-muxer=null,flac,mp4,webm,wav,pcm_f32le,rawvideo,image2pipe \
+    --enable-encoder=wrapped_avframe,flac,aac,pcm_s24le,libvpx_vp9,libopus,pcm_s16le,pcm_f32le,png,rawvideo \
+    --enable-filter=scale,pad,format,fps,setsar,trim,setpts,atrim,asetpts,aresample,aformat,transpose,hflip,vflip,rotate,ebur128,astats,blackdetect,freezedetect,highpass,volume,alimiter,acompressor,afade,aeval,apad,adelay,amix,asplit,concat,fade,crop,sine
+grep -Fqx '#define FFMPEG_LICENSE "LGPL version 2.1 or later"' config.h || {
+    echo "Unexpected FFmpeg license, refusing to build" >&2
+    exit 1
+}
 make -j"${JOBS:-6}"
 make install
