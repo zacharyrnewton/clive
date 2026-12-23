@@ -7,17 +7,18 @@ use std::{
     fs::File,
     io::{self, Read, Seek},
     os::unix::fs::MetadataExt,
+    sync::Mutex,
 };
 
 const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
 const PROJECT_VERSION: u32 = 2;
-const DAY_SAMPLES: u64 = 86_400 * 48_000;
+pub(crate) const DAY_SAMPLES: u64 = 86_400 * 48_000;
 
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     value == &T::default()
 }
 
-/// A relative gain in dB on the uncut, shared 48 kHz clock.
+/// Relative gain in dB on the uncut microphone clock or a connected sound's local clock.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct GainPoint {
@@ -31,6 +32,8 @@ pub struct GainPoint {
 pub struct AudioTimeline {
     #[serde(default)]
     pub start_sample: u64,
+    /// Omit only when assembling named clips without a shared microphone program.
+    #[serde(default)]
     pub end_sample: u64,
     #[serde(default)]
     pub omit_samples: Vec<[u64; 2]>,
@@ -49,7 +52,7 @@ pub struct Source {
     /// Allow silence outside this recording in an audio-only edit.
     #[serde(default, skip_serializing_if = "is_default")]
     pub pad_silence: bool,
-    /// Set to mix the first audio stream into mono. None excludes this source's sound.
+    /// Set to include the first audio stream in the shared microphone mix.
     #[serde(default)]
     pub gain_db: Option<f64>,
     /// Interpolate additional gain in dB between points and hold each outer value.
@@ -85,12 +88,15 @@ fn shot_number(id: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
-/// A complete edit. Specify either an audio timeline or a picture range and shots.
+/// A complete edit. Use an audio timeline or picture settings with shots or a storyline.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Edit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<AudioTimeline>,
+    /// Play ranges of the cut program or independent originals in this order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storyline: Option<Vec<crate::Clip>>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub size: [u32; 2],
     #[serde(default, skip_serializing_if = "is_default")]
@@ -220,6 +226,33 @@ impl Source {
     }
 }
 
+pub(crate) fn check_points(
+    points: &[GainPoint],
+    gain: Option<f64>,
+    start: u64,
+    end: u64,
+    id: &str,
+) -> Result<()> {
+    let mut earliest = start;
+    for p in points {
+        let base = gain.ok_or_else(|| format!("set gain_db for {id} before adding gain points"))?;
+        if !(earliest..=end).contains(&p.at_sample) {
+            return Err(format!(
+                "gain points for {id} must increase within {start}..={end} samples"
+            )
+            .into());
+        }
+        if !(-120.0..=36.).contains(&p.db) || p.db + base > 36. {
+            return Err(format!(
+                "use -120 to +36 dB per point and at most +36 dB combined for {id}"
+            )
+            .into());
+        }
+        earliest = p.at_sample + 1;
+    }
+    Ok(())
+}
+
 impl Edit {
     /// Parse one complete JSON edit of at most 16 MiB. Use [Self::frames] to validate timing and routing.
     pub fn from_reader(input: impl Read) -> Result<Self> {
@@ -268,6 +301,13 @@ impl Edit {
     }
 
     fn validate(&self) -> Result<(u64, u64)> {
+        match self.assembly()? {
+            Some(plan) => Ok((plan.frames, plan.samples)),
+            None => self.base_duration(),
+        }
+    }
+
+    pub(crate) fn base_duration(&self) -> Result<(u64, u64)> {
         if !(-30.0..=18.0).contains(&self.master_db) {
             return Err("master gain must be -30 to 18 dB".into());
         }
@@ -281,17 +321,25 @@ impl Edit {
             {
                 return Err("do not mix audio and picture timelines".into());
             }
-            (0, audio.length()?)
+            if self.storyline.is_some()
+                && audio.start_sample == 0
+                && audio.end_sample == 0
+                && audio.omit_samples.is_empty()
+            {
+                (0, 0)
+            } else {
+                (0, audio.length()?)
+            }
         } else {
             let frames = self.picture_frames()?;
             (frames, self.samples(frames))
         };
-        if self.fade_ms > samples / 96 {
+        if self.storyline.is_none() && self.fade_ms > samples / 96 {
             return Err("fades overlap after cuts".into());
         }
         if self.sources.is_empty()
             || self.sources.len() > 8
-            || !self.sources.values().any(|s| s.gain_db.is_some())
+            || (samples > 0 && !self.sources.values().any(|s| s.gain_db.is_some()))
         {
             return Err(
                 "use up to eight sources and enable at least one microphone with gain_db".into(),
@@ -318,10 +366,20 @@ impl Edit {
                 )
                 .into());
             }
-            if self.audio.is_some() && (s.still || s.center_pct.is_some() || s.gain_db.is_none()) {
+            if self.audio.is_some()
+                && (s.still
+                    || s.center_pct.is_some()
+                    || (s.gain_db.is_none() && self.storyline.is_none()))
+            {
                 return Err(
                     format!("audio source {id} needs gain_db and no picture settings").into(),
                 );
+            }
+            if samples == 0 && s.gain_db.is_some() {
+                return Err(format!(
+                    "set gain_db on clips instead of source {id} without a program"
+                )
+                .into());
             }
             if !s.pad_silence && s.first_sample(self) < 0 {
                 return Err(format!("{id} starts before its recording, adjust the offset or enable pad_silence in an audio edit").into());
@@ -330,25 +388,7 @@ impl Edit {
             if points > 512 {
                 return Err("use at most 512 gain points across all microphones".into());
             }
-            let mut earliest = self.start_sample();
-            for p in &s.gain_points {
-                let base = s
-                    .gain_db
-                    .ok_or_else(|| format!("set gain_db for {id} before adding gain points"))?;
-                if !(earliest..=end).contains(&p.at_sample) {
-                    return Err(format!(
-                        "gain points for {id} must increase within the uncut edit"
-                    )
-                    .into());
-                }
-                if !(-120.0..=36.).contains(&p.db) || p.db + base > 36. {
-                    return Err(format!(
-                        "use -120 to +36 dB per point and at most +36 dB combined for {id}"
-                    )
-                    .into());
-                }
-                earliest = p.at_sample + 1;
-            }
+            check_points(&s.gain_points, s.gain_db, self.start_sample(), end, id)?;
         }
         Ok((frames, samples))
     }
@@ -367,9 +407,17 @@ impl Edit {
         {
             return Err("use 1..120 fps, width divisible by four and even height".into());
         }
+        if self.storyline.is_some()
+            && self.shots.is_empty()
+            && self.start_ms == 0
+            && self.end_ms == 0
+            && self.omit_ms.is_empty()
+        {
+            return Ok(0);
+        }
         if self.end_ms <= self.start_ms
             || self.end_ms > 86_400_000
-            || self.fade_ms > (self.end_ms - self.start_ms) / 2
+            || (self.storyline.is_none() && self.fade_ms > (self.end_ms - self.start_ms) / 2)
         {
             return Err("invalid source range or fade".into());
         }
@@ -519,6 +567,7 @@ impl Snapshot {
 
     fn inspect(&mut self, media: &Media, dir: &Directory, previous: &Snapshot) -> Result<()> {
         self.edit.frames()?;
+        let plan = self.edit.assembly()?;
         let codecs = media.decodable()?;
         let length = self.edit.uncut_samples() as f64 / 48000.;
         for (id, s) in &self.edit.sources {
@@ -556,7 +605,10 @@ impl Snapshot {
                 ("audio", s.gain_db.is_some()),
                 ("video", self.edit.video(id)),
             ] {
-                if !used {
+                let range = plan
+                    .as_ref()
+                    .and_then(|p| p.coverage.get(&(id.as_str(), kind)));
+                if !used && range.is_none() {
                     continue;
                 }
                 let stream = streams
@@ -579,23 +631,35 @@ impl Snapshot {
                     }
                 } else {
                     let stream_start = seconds(&stream["start_time"]).unwrap_or(origin) - origin;
-                    if !s.pad_silence && stream_start > start + 0.000001 {
-                        return Err(format!(
-                            "{kind} for {id} begins at {stream_start}s after {start}s"
-                        )
-                        .into());
-                    }
                     let duration = seconds(&stream["duration"])
                         .map(|d| d + stream_start)
                         .or_else(|| seconds(&meta["format"]["duration"]))
                         .ok_or("unknown duration")?;
-                    if stream_start.max(0.) >= end || duration <= start {
-                        return Err(format!("{kind} for {id} does not overlap the edit").into());
-                    }
-                    if !s.pad_silence && duration + 0.000001 < end {
-                        return Err(
-                            format!("{kind} for {id} ends at {duration}s before {end}s").into()
-                        );
+                    let program = used.then_some((start, end, s.pad_silence));
+                    let direct = range.map(|&[a, b]| {
+                        let unit = if kind == "video" {
+                            self.edit.rate[1] as f64 / self.edit.rate[0] as f64
+                        } else {
+                            1. / 48000.
+                        };
+                        (a as f64 * unit, b as f64 * unit, false)
+                    });
+                    for (start, end, pad) in program.into_iter().chain(direct) {
+                        if !pad && stream_start > start + 0.000001 {
+                            return Err(format!(
+                                "{kind} for {id} begins at {stream_start}s after {start}s"
+                            )
+                            .into());
+                        }
+                        if stream_start.max(0.) >= end || duration <= start {
+                            return Err(format!("{kind} for {id} does not overlap the edit").into());
+                        }
+                        if !pad && duration + 0.000001 < end {
+                            return Err(format!(
+                                "{kind} for {id} ends at {duration}s before {end}s"
+                            )
+                            .into());
+                        }
                     }
                 }
             }
@@ -725,13 +789,41 @@ impl Project {
         &self.log
     }
 
-    pub(crate) fn original(&self, dir: &Directory, id: &str, preview: bool) -> Result<File> {
-        let mut file = dir.read(&self.edit().sources[id].file)?;
-        if preview && self.current.cached(id, &stamp(&file)?).is_some() {
-            return Ok(file);
+    pub(crate) fn originals<'a>(&'a self, dir: &'a Directory, preview: bool) -> Originals<'a> {
+        Originals {
+            project: self,
+            dir,
+            verified: Mutex::new(if preview {
+                self.current.stamps.clone()
+            } else {
+                BTreeMap::new()
+            }),
         }
-        if self.current.sha256.get(id) != Some(&fingerprint(&mut file)?) {
-            return Err(format!("restore original media for {id}").into());
+    }
+}
+
+pub(crate) struct Originals<'a> {
+    project: &'a Project,
+    dir: &'a Directory,
+    verified: Mutex<BTreeMap<String, FileStamp>>,
+}
+
+impl Originals<'_> {
+    pub(crate) fn edit(&self) -> &Edit {
+        self.project.edit()
+    }
+
+    pub(crate) fn open(&self, id: &str) -> Result<File> {
+        let mut verified = self.verified.lock().map_err(|_| "source check failed")?;
+        let mut file = self.dir.read(&self.edit().sources[id].file)?;
+        let identity = stamp(&file)?;
+        if verified.get(id) != Some(&identity) {
+            if self.project.current.sha256.get(id) != Some(&fingerprint(&mut file)?)
+                || stamp(&file)? != identity
+            {
+                return Err(format!("restore original media for {id}").into());
+            }
+            verified.insert(id.to_owned(), identity);
         }
         Ok(file)
     }
@@ -830,6 +922,13 @@ impl Media {
             report["range_ms"] = json!([new.start_ms, new.end_ms]);
             report["size"] = json!(new.size);
             report["rate"] = json!(new.rate);
+        }
+        if new.storyline.is_some() || (expected != 0 && old.storyline.is_some()) {
+            report["storyline"] = json!(new.storyline);
+            report["layout"] = json!(new.layout()?);
+            if expected != 0 {
+                report["previous_layout"] = json!(old.layout()?);
+            }
         }
         project.log.push(Batch {
             before: expected,

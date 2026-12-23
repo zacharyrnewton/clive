@@ -112,6 +112,48 @@ fn fractional_clocks_round_absolute_endpoints_without_drift() -> Result<()> {
 }
 
 #[test]
+fn moving_clips_carries_connections_on_the_rounded_output_clock() -> Result<()> {
+    let mut e = edit();
+    e.storyline = Some(serde_json::from_value(json!([
+        {"id":"quote","range":[51,58]},
+        {"id":"card","source":"title","range":[0,11],"sounds":[
+            {"source":"a","at_sample":7,"samples":[12000,30000],"gain_db":-6}
+        ]},
+        {"id":"body","range":[0,150],"crossfade":2,
+         "b_roll":[{"source":"b","at_frame":4,"frames":[8,18]}]}
+    ]))?);
+    let plan = e.assembly()?.unwrap();
+    assert_eq!(plan.layout[2]["range"], json!([16, 166]));
+    assert_eq!(plan.samples, 265866);
+    assert_eq!(plan.audio[1].at, 11218);
+    assert_eq!(plan.picture[3].at, 20);
+    e.storyline.as_mut().unwrap().swap(0, 1);
+    let plan = e.assembly()?.unwrap();
+    assert_eq!(plan.audio[0].at, 7);
+    assert_eq!(plan.audio[1].fade_out, plan.audio[2].fade_in);
+    assert_eq!(plan.layout[2]["samples"], json!([25626, 265866]));
+    for (path, invalid, reason) in [
+        ("/1/id", json!("body"), "unique"),
+        ("/1/range/1", json!(151), "range"),
+        ("/2/crossfade", json!(u64::MAX), "crossfade"),
+        ("/2/b_roll/0/at_frame", json!(141), "visible"),
+        ("/0/sounds/0/at_sample", json!(u64::MAX), "anchor"),
+        ("/0/sounds/0/samples/1", json!(300000), "past the end"),
+        ("/0/sounds/0/source", json!("missing"), "unknown"),
+    ] {
+        let mut value = serde_json::to_value(&e.storyline)?;
+        *value.pointer_mut(path).unwrap() = invalid;
+        let bad = Edit {
+            storyline: Some(serde_json::from_value(value)?),
+            ..e.clone()
+        };
+        let error = bad.frames().unwrap_err();
+        assert!(error.to_string().contains(reason), "{path}: {error}");
+    }
+    Ok(())
+}
+
+#[test]
 fn invalid_edits_fail_before_decode() {
     for (field, bad, reason) in [
         ("rate", json!([0, 0]), "fps"),
@@ -265,6 +307,79 @@ impl Media {
             "pipe:1",
         ]))
     }
+}
+
+#[test]
+#[ignore = "requires scripts/build-media"]
+fn assembled_picture_switches_at_output_frames_and_preserves_dialogue() -> Result<()> {
+    let media = Media::bundled()?;
+    let temp = Scratch::new();
+    let dir = Directory::open(&temp.0)?;
+    dir.create("a.webm", |out| media.fixture(out, 50, 440, "bt709", 1))?;
+    dir.create("b.webm", |out| media.fixture(out, 210, 880, "bt709", 1))?;
+    dir.create("title.png", |out| {
+        media.frame(dir.read("a.webm")?, 0, 640, out)
+    })?;
+    let name = "show.clive";
+    let mut e = edit();
+    e.fade_ms = 0;
+    e.storyline = Some(serde_json::from_value(json!([
+        {"id":"tease","range":[58,69]},
+        {"id":"card","source":"title","range":[0,5]},
+        {"id":"repeat","range":[58,69],"b_roll":[{"source":"b","at_frame":3,"frames":[2,5]}]}
+    ]))?);
+    let apply = |e, rev, dry| media.change(&dir, &dir, name, rev, Change::Apply(e), dry);
+    let saved = apply(e, 0, false)?;
+    let project = Project::load(&dir, name)?;
+    let mut reorder = project.edit().clone();
+    let clips = reorder.storyline.as_mut().unwrap();
+    clips.remove(0);
+    let proposed = apply(reorder.clone(), 1, true)?;
+    assert_eq!(proposed["previous_layout"], saved["layout"]);
+    assert_eq!(proposed["layout"][1]["range"], json!([5, 16]));
+    reorder.storyline.as_mut().unwrap()[1].b_roll[0].frames = [239, 242];
+    assert!(
+        apply(reorder, 1, true)
+            .unwrap_err()
+            .to_string()
+            .contains("video for b ends")
+    );
+    assert_eq!(Project::load(&dir, name)?.revision, 1);
+    for (file, preset, span) in [
+        ("all.webm", Preset::CpuFallback, None),
+        ("part.webm", Preset::Preview, Some([10, 24])),
+    ] {
+        let report = dir.create(file, |out| media.render(&project, &dir, out, preset, span))?;
+        let [first, end] = span.unwrap_or([0, 27]);
+        assert_eq!(
+            report["samples"],
+            project.edit().samples(end) - project.edit().samples(first)
+        );
+        let strip = media.strip(dir.read(file)?)?;
+        let frames = strip.as_chunks::<{ 640 * 4 * 3 / 2 }>().0;
+        assert_eq!(frames.len() as u64, end - first);
+        for (i, f) in frames.iter().enumerate() {
+            let at = first + i as u64;
+            let expected = match at {
+                0..=1 | 16..=17 | 19..=21 => (true, true),
+                11..16 => (false, false),
+                _ => (false, true),
+            };
+            assert_eq!((f[0] > 170, f[639] > 170), expected, "{file} frame {at}");
+        }
+    }
+    dir.create("mix.wav", |out| {
+        media.render(&project, &dir, out, Preset::Wav, None)
+    })?;
+    let mix = run(media
+        .decode(dir.read("mix.wav")?, 0)
+        .args(["-f", "f32le", "pipe:1"]))?;
+    let bytes = |frame| project.edit().samples(frame) as usize * 4;
+    assert!(mix[bytes(11)..bytes(16)].iter().all(|&b| b == 0));
+    let dialogue = &mix[bytes(3)..bytes(6)];
+    assert!(dialogue.iter().any(|&b| b != 0));
+    assert!(dialogue == &mix[bytes(16) + bytes(3)..bytes(16) + bytes(6)]);
+    Ok(())
 }
 
 #[test]
@@ -471,8 +586,11 @@ fn multicam_render_and_preview() -> Result<()> {
         assert!(cue["correlation"].as_f64().unwrap() > 0.5, "{mic}: {cue}");
         assert!(cue["lag_ms"].as_f64().unwrap().abs() <= 1.5, "{mic}: {cue}");
     }
+    let inputs = project.originals(&dir, false);
+    inputs.open("a")?;
     fs::write(temp.0.join("a.webm"), b"replacement")?;
-    assert!(project.original(&dir, "a", true).is_err());
+    assert!(inputs.open("a").is_err());
+    assert!(project.originals(&dir, true).open("a").is_err());
     let error = apply(edit(), 6, false).unwrap_err();
     assert!(error.to_string().contains("media changed for a"), "{error}");
     Ok(())
@@ -676,6 +794,46 @@ fn audio_master_from_staggered_originals() -> Result<()> {
     }
     media.change(&dir, &dir, name, 2, Change::Undo, false)?;
     assert_eq!(render("restored.wav", None)?, full);
+    let mut assembled = dialogue();
+    assembled.sources.insert(
+        "music".into(),
+        serde_json::from_value(json!({"file":"ref.wav"}))?,
+    );
+    assembled.storyline = Some(serde_json::from_value(json!([
+        {"id":"excerpt","range":[160000,220000],"sounds":[
+            {"source":"music","at_sample":48001,"samples":[1000,49000],"gain_db":0,
+             "fade_in_samples":1000,"fade_out_samples":1000,
+             "gain_points":[{"at_sample":8000,"db":-12},{"at_sample":24000,"db":0}]}
+        ]},
+        {"id":"start","range":[0,120000],"crossfade":8000}
+    ]))?);
+    assert_eq!(save(assembled, 3)?["samples"], 172000);
+    let story = render("story.wav", None)?;
+    assert!(render("slice.wav", Some([47123, 97123]))? == story[47123 * 4..97123 * 4]);
+    for i in [48201, 54000, 56001, 59000, 64001, 72001, 95751, 100000] {
+        let ramp = ((i as f32 - 52000.) / 8000.).clamp(0., 1.);
+        let voice =
+            sample(&full, 160000 + i) * (1. - ramp) + sample(&full, i.saturating_sub(52000)) * ramp;
+        let j = i - 48001;
+        let duck = -12. + 12. * ((j as f32 - 8000.) / 16000.).clamp(0., 1.);
+        let fade = (j.min(48000usize.saturating_sub(j)) as f32 / 1000.).min(1.);
+        let music = reference[1000 + j] * 10f32.powf(duck / 20.) * fade;
+        assert!(
+            (sample(&story, i) - voice - music).abs() < 2e-6,
+            "sample {i}"
+        );
+    }
+    let sync = media.sync(&Project::load(&dir, name)?, &dir, dir.read("story.wav")?)?;
+    for id in ["a", "music"] {
+        assert!(
+            sync["microphones"][id][0]["lag_samples"]
+                .as_i64()
+                .unwrap()
+                .abs()
+                <= 6,
+            "{sync}"
+        );
+    }
     Ok(())
 }
 

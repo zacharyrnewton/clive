@@ -1,8 +1,10 @@
 mod analysis;
+mod assembly;
 mod project;
 mod render;
 mod workspace;
 
+pub use assembly::{Clip, Cutaway, Sound};
 pub use project::{
     AudioTimeline, Batch, Change, Edit, GainPoint, Project, RevisionConflict, Shot, Source,
 };
@@ -297,12 +299,12 @@ impl Media {
         }
         let mut input_formats = BTreeSet::new();
         for (option, required) in [
-            ("-encoders", "libvpx-vp9 libopus pcm_s24le"),
+            ("-encoders", "libvpx-vp9 libopus pcm_s24le pcm_f32le"),
             (
                 "-demuxers",
-                "mov matroska mp3 flac wav aiff caf ogg avi mxf mpegts ivf",
+                "mov matroska mp3 flac wav aiff caf ogg avi mxf mpegts ivf f32le",
             ),
-            ("-muxers", "wav"),
+            ("-muxers", "wav f32le"),
             ("-bsfs", "vp9_superframe"),
             (
                 "-filters",
