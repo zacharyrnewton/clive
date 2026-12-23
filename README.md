@@ -289,7 +289,8 @@ an estimate. Other processes and memory pressure can still affect a render.
 You can save and revise a project that exceeds the local budget. A render
 over budget stops before encoding and reports the limiting resource,
 peak input count and 48 kHz output sample. The peak can fall in the
-limiter's preroll or lookahead. Reduce overlap or export a less demanding range.
+limiter's preroll or lookahead. Reduce overlap or export a less demanding
+range. Raising the open-file limit helps only when it sets the budget.
 
 The render report includes `sources_used` (distinct keys), `peak_picture_inputs`
 and `peak_audio_inputs`. Storyline ranges include up to one second of earlier
@@ -364,8 +365,11 @@ undo stack, use the current revision from `show`, for example
   later in that file for **both** picture and sound. Cuts and omissions
   round to the nearest frame relative to the program start. Sample
   positions round from absolute frame boundaries at 48 kHz. Ties round up.
-  If the edit starts between source frames, the opening picture can come
-  from the next frame. Preview indices refer to output frames after omissions.
+  Picture timestamps round to the output frame grid. A frame captured
+  before `start_ms + offset_ms` can still be on screen at the start of the
+  edit. For example, a slide held from 0 to 4 seconds remains visible for
+  the first three seconds of a cut starting at 1 second.
+  Preview indices refer to output frames after omissions.
   Validation checks decoder availability and coverage through the rounded end of
   the edit. A stream may start later than its container. For example, if
   video begins 7 ms late and its offset is zero, set `start_ms` and the
@@ -446,9 +450,8 @@ use the decoder's BT.601 default. Inspect untagged footage visually.
 even for a short edit.
 Transcript requests cover up to two hours each. Projects and edit inputs
 are capped at 16 MiB including history. Branch before reaching this limit.
-Rendering runs in the foreground. When seeking across cuts and omissions,
-Clive keeps earlier frames so a held picture stays on screen until the
-next frame's timestamp. Repeated short shots can be slow.
+Rendering runs in the foreground. Repeated short shots can be slow
+because switching to another camera can require a new seek.
 Each selected clip or sound still decodes audio from the start of its
 program or file to preserve processing and timing. Without a storyline,
 previews process the microphone mix from the start. There is no

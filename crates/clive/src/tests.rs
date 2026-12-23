@@ -460,24 +460,25 @@ fn switching_to_a_held_frame_keeps_it_until_the_next_timestamp() -> Result<()> {
         Ok(())
     })?;
     let edit = serde_json::from_value(json!({
-        "size":[640,360],"rate":[30,1],"end_ms":4500,
+        "size":[640,360],"rate":[30,1],"start_ms":1000,"end_ms":4500,
         "sources":{"main":{"file":"main.webm","gain_db":0},"screen":{"file":"screen.webm"}},
-        "shots":[{"at_ms":0,"angle":"main"},{"at_ms":2500,"angle":"screen"}]
+        "shots":[{"at_ms":1000,"angle":"screen"},{"at_ms":1500,"angle":"main"},
+                 {"at_ms":3500,"angle":"screen"}]
     }))?;
     media.change(&dir, &dir, "held.clive", 0, Change::Apply(edit), false)?;
     let project = Project::load(&dir, "held.clive")?;
     for (name, preset, span) in [
         ("full.webm", Preset::CpuFallback, None),
-        ("slice.webm", Preset::Preview, Some([105, 125])),
+        ("slice.webm", Preset::Preview, Some([80, 100])),
     ] {
         dir.create(name, |out| media.render(&project, &dir, out, preset, span))?;
         let strip = media.strip(dir.read(name)?)?;
         let frames = strip.as_chunks::<{ 640 * 4 * 3 / 2 }>().0;
-        let [first, end] = span.unwrap_or([0, 135]);
+        let [first, end] = span.unwrap_or([0, 105]);
         assert_eq!(frames.len() as u64, end - first);
-        for at in first.max(75)..end {
+        for at in (first..end).filter(|at| !(15..75).contains(at)) {
             let frame = &frames[(at - first) as usize];
-            assert_eq!(frame[166] > 90, at < 120, "{name} frame {at}");
+            assert_eq!(frame[166] > 90, at < 90, "{name} frame {at}");
         }
     }
     Ok(())

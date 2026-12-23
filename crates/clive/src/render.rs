@@ -360,16 +360,11 @@ impl Media {
         } else {
             let (seek_ms, trim) = camera_seek(range.first, edit.rate);
             let start = origin_ms + seek_ms;
-            let program_start = if origin_ms > 0 && seek_ms > 0 {
-                format!("trim=start=-{seek_ms}ms,")
-            } else {
-                String::new()
-            };
             let filters = format!(
-                "{program_start}fps={n}/{d}:start_time=0,trim=start_frame={trim},setpts=PTS-STARTPTS,{scale}"
+                "fps={n}/{d}:start_time=0,trim=start_frame={trim},setpts=PTS-STARTPTS,{scale}"
             );
-            camera.decoder = Some(Decoder::start(
-                self.decode_input(file, start, seek_ms > 0).args([
+            camera.decoder = Some(Decoder::start(self.decode_input(file, start, true).args(
+                [
                     "-map",
                     "0:v:0",
                     "-vf",
@@ -379,8 +374,8 @@ impl Media {
                     "-f",
                     "rawvideo",
                     "pipe:1",
-                ]),
-            )?);
+                ],
+            ))?);
         }
         Ok(camera)
     }
