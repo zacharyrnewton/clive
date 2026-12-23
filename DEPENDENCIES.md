@@ -52,14 +52,15 @@ used [libvpx](https://chromium.googlesource.com/webm/libvpx/) 1.17.0 for VP9,
 notices and disclaimers, no endorsement) and [zlib](https://zlib.net/) API
 1.4 for PNG (Zlib, preserve the notice and mark modified source).
 For CPU AV1 decoding, FFmpeg links the platform's shared
-[dav1d](https://code.videolan.org/videolan/dav1d) library (1.5.5 on Linux,
-BSD-2-Clause). Preserve its copyright, conditions and disclaimer in binary
+[dav1d](https://code.videolan.org/videolan/dav1d) library (1.5.5 in the local
+Linux build, BSD-2-Clause). Preserve its copyright, conditions and disclaimer in binary
 distribution materials and in redistributed source.
 
 The input regression test contains an original 24-byte AV1 keyframe.
 It was encoded once from a 64 × 64 YUV420p frame filled with 128 using
-[libaom](https://aomedia.googlesource.com/aom/) 3.15.3 (BSD-3-Clause) at CRF 0.
-The test needs only the decoder. Clive does not link or distribute libaom.
+[libaom](https://aomedia.googlesource.com/aom/) 3.15.3 at CRF 0. Its source
+license is BSD-2-Clause, with a separate Alliance for Open Media Patent
+License 1.0. Clive does not link or distribute libaom.
 
 NASM 3.02 is a build-only assembler (BSD-2-Clause). CI package versions
 can differ. Before shipping, verify actual linkage, source provenance,

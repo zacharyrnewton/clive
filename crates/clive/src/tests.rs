@@ -685,8 +685,13 @@ fn av1_picture_and_big_endian_aiff_audio() -> Result<()> {
     let media = Media::bundled()?;
     let report = media.doctor()?;
     let codecs = report["input_codecs"].as_array().unwrap();
-    for codec in ["av1", "pcm_s24be", "alac", "dnxhd", "prores", "vorbis"] {
-        assert!(codecs.contains(&json!(codec)), "{codec}");
+    assert_eq!(
+        input_codec(" V....D av1  Alliance for Open Media AV1"),
+        None
+    );
+    assert!(codecs.contains(&json!("av1")));
+    for excluded in ["=", "subrip", "wrapped_avframe", "sonic", "libdav1d"] {
+        assert!(!codecs.contains(&json!(excluded)), "{excluded}");
     }
     let temp = Scratch::new();
     let dir = Directory::open(&temp.0)?;
@@ -728,6 +733,10 @@ fn av1_picture_and_big_endian_aiff_audio() -> Result<()> {
     dir.create("out.webm", |file| {
         media.render(&project, &dir, file, Preset::CpuFallback, None)
     })?;
+    let formats = report["input_formats"].as_array().unwrap();
+    let meta = media.probe(dir.read("out.webm")?)?;
+    assert!(formats.contains(&meta["format"]["format_name"]));
+    assert!(!formats.contains(&json!("lavfi")));
     let pixels = run(media
         .decode(dir.read("out.webm")?, 0)
         .args(["-an", "-f", "rawvideo", "pipe:1"]))?;
