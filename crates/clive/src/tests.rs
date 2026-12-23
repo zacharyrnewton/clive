@@ -77,10 +77,7 @@ fn edit_inputs_accept_one_bounded_json_document() -> Result<()> {
     let dir = Directory::open(&temp.0)?;
     let data = serde_json::to_vec(&edit())?;
     fs::write(temp.0.join("input.json"), &data)?;
-    assert_eq!(
-        Edit::load(&dir, "input.json")?,
-        Edit::from_reader(&data[..])?
-    );
+    assert_eq!(Edit::load(&dir, "input.json")?, edit());
     assert!(Edit::from_reader(data.as_slice().chain(&b"{}"[..])).is_err());
     let padded = data
         .as_slice()

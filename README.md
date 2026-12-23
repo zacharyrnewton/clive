@@ -96,20 +96,24 @@ of an existing shot. Leaving a shot out of the list deletes it. Clive
 rejects unknown and duplicate IDs when revising a project. Undo and redo
 restore the original IDs, and new shots never reuse retired IDs.
 
-For example, the answer in the project above has ID `shot-2`. Use jq to
-move just that shot earlier and preview the diff.
-Remove `--dry-run` and repeat the pipeline to commit the change.
+Read the edit and revision together with one `show` call. Using a newer
+revision with an older edit can overwrite another writer's changes.
+For example, move the answer shot (`shot-2`) earlier and preview the diff.
 
 ```sh
-clive-studio media work show show.clive --edit |
-  jq '(.shots[] | select(.id == "shot-2") | .at_ms) = 4000' |
-  clive-studio media work apply show.clive 1 --dry-run
+snapshot=$(clive-studio media work show show.clive)
+revision=$(printf '%s\n' "$snapshot" | jq -r '.revision')
+printf '%s\n' "$snapshot" |
+  jq '.edit | (.shots[] | select(.id == "shot-2") | .at_ms) = 4000' |
+  clive-studio media work apply show.clive "$revision" --dry-run
 ```
 
-Omit the edit filename or pass `-` for stdin. To work in a text editor,
-save the output of `show show.clive --edit` as `work/edit.json`, edit it,
-then run `clive-studio media work apply show.clive 1 edit.json --dry-run`.
-The saved project never depends on this optional input file.
+To commit, repeat the last pipeline without `--dry-run` using the same
+snapshot and revision. Omit the filename for piped input or pass `-` to
+read stdin even in a terminal. To work in a text editor, save the snapshot's
+`.edit` as `work/edit.json`, edit it, then run
+`clive-studio media work apply show.clive "$revision" edit.json --dry-run`.
+The project never depends on this optional input file.
 
 The first argument after the project in an edit command is the expected
 revision. After committing revision 2, use `undo show.clive 2` and
@@ -159,7 +163,7 @@ undo stack, use the current revision from `show`, for example
   first shot to at least 7 ms. When a stream has no duration, as in many
   Matroska files, Clive uses the container duration. A short stream may
   fail during render.
-- Each shot has a unique ID and begins at `at_ms`. Start the first shot at
+- Clive assigns each shot a unique ID. Set the first shot's `at_ms` to
   `start_ms`. Omit up to 32 disjoint interior intervals, leaving at least
   one frame between them. Move any switches inside an omission to a kept
   frame. The edit closes the gap across every track, with 5 ms audio ramps.

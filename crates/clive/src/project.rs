@@ -225,10 +225,10 @@ impl Edit {
         for shot in &self.shots {
             if let Some(id) = &shot.id {
                 if shot_number(id).is_none() {
-                    return Err("omit id for new shots and use label for names".into());
+                    return Err("use label for names, keep IDs from show PROJECT --edit and omit id for new shots".into());
                 }
                 if !ids.insert(id) {
-                    return Err(format!("duplicate shot ID {id}").into());
+                    return Err(format!("duplicate shot ID {id}, omit id on the copy").into());
                 }
             }
             if !self.sources.contains_key(&shot.angle)
@@ -510,12 +510,14 @@ impl Project {
         Ok((project, legacy))
     }
 
-    /// Load the project, converting legacy shot names in memory without writing to disk.
+    /// Validate the current edit and fingerprint keys without opening media.
+    /// Convert legacy shot names in memory without writing to disk.
     pub fn load(work: &Directory, name: &str) -> Result<Self> {
         Ok(Self::read(work, name)?.0)
     }
 
-    /// Save a legacy project in the current format without adding an edit or undo step.
+    /// Return true if the format was upgraded, or false if already current.
+    /// Preserve revision and history. A stale expected revision returns [RevisionConflict].
     pub fn upgrade(work: &Directory, name: &str, expected: u64) -> Result<bool> {
         let _lock = work.lock()?;
         let (project, legacy) = Self::read(work, name)?;
@@ -582,7 +584,6 @@ impl Media {
             let Change::Apply(edit) = &change else {
                 return Err("start with apply".into());
             };
-            edit.frames()?;
             Project {
                 version: PROJECT_VERSION,
                 revision: 0,
@@ -599,6 +600,7 @@ impl Media {
             return Err(RevisionConflict(project.revision).into());
         }
         if let Change::Apply(edit) = &mut change {
+            edit.frames()?;
             project.assign_shot_ids(edit)?;
         }
         let before = project.current;

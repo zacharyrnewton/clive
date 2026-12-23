@@ -2,7 +2,7 @@ use clive::{Change, Directory, Edit, Media, Preset, Project, Result};
 use serde_json::{Value, json};
 use std::{
     env,
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     path::Path,
     process::ExitCode,
 };
@@ -22,8 +22,8 @@ const USAGE: &str = "clive-studio MEDIA_DIR WORK_DIR <command>
   frame FILE TIME_MS WIDTH OUT.png
   transcribe FILE TIME_MS LENGTH_MS OUT.srt
 
-Use a .clive project filename. Omit EDIT.json or pass - to read one edit from stdin.
-Use show PROJECT --edit to print just the JSON accepted by apply.
+Use a .clive project filename. Pipe one edit, pass - for interactive stdin or supply EDIT.json.
+Read revision and edit together with show PROJECT. Add --edit for just the JSON accepted by apply.
 Omit id for new shots. Keep assigned IDs when editing. Labels are optional and may repeat.";
 
 fn execute(args: &[String]) -> Result<Value> {
@@ -35,12 +35,18 @@ fn execute(args: &[String]) -> Result<Value> {
     };
     let src = Directory::open(Path::new(media))?;
     let dst = Directory::open(Path::new(work))?;
-    if let ("upgrade", [name, rev]) = (cmd.as_str(), rest) {
+    if cmd == "upgrade" {
+        let [name, rev] = rest else {
+            return Err(USAGE.into());
+        };
         let revision = rev.parse()?;
         let upgraded = Project::upgrade(&dst, name, revision)?;
         return Ok(json!({"revision":revision, "upgraded":upgraded}));
     }
-    if let ("show", [name, flags @ ..]) = (cmd.as_str(), rest) {
+    if cmd == "show" {
+        let [name, flags @ ..] = rest else {
+            return Err(USAGE.into());
+        };
         if !flags.is_empty() && flags != ["--edit"] {
             return Err(USAGE.into());
         }
@@ -59,6 +65,9 @@ fn execute(args: &[String]) -> Result<Value> {
             let dry = tail.last().is_some_and(|s| s == "--dry-run");
             let change = match (cmd.as_str(), &tail[..tail.len() - usize::from(dry)]) {
                 ("apply", [file]) if file != "-" => Change::Apply(Edit::load(&dst, file)?),
+                ("apply", []) if io::stdin().is_terminal() => {
+                    return Err("pipe an edit, pass - to paste JSON or specify an edit file".into());
+                }
                 ("apply", [] | [_]) => Change::Apply(Edit::from_reader(io::stdin().lock())?),
                 ("undo", []) => Change::Undo,
                 ("redo", []) => Change::Redo,
