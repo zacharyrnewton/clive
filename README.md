@@ -39,8 +39,9 @@ VP9/Opus WebM and 24-bit PCM WAV.
 
 - Video containers include MP4/MOV, Matroska/WebM, AVI, MXF, MPEG-TS,
   MPEG-PS, DV, ASF, FLV, IVF and YUV4MPEG. Examples of video codecs are
-  H.264, HEVC, AV1, VP8, VP9, ProRes and DNxHD/DNxHR. Non-square pixels
-  rule out standard-definition DV picture. Its audio can still be used.
+  H.264, HEVC, AV1, VP8, VP9, ProRes and DNxHD/DNxHR. Clive rejects
+  non-square pixels, including standard-definition DV and anamorphic
+  DVCPRO HD picture. Their audio can still be used.
 - Audio inputs include WAV, Wave64, AIFF, CAF, AU, FLAC, MP3, Ogg,
   AAC (ADTS or LOAS), AC-3, E-AC-3, DTS, AMR, APE, WavPack, TTA and
   audio in video files. Codecs include ALAC, AAC, Opus, Vorbis and
@@ -51,6 +52,8 @@ Run `clive-studio doctor | jq '{input_formats, input_codecs}'` to see the
 installed demuxers and audio and video codec names. Compare them with
 `format_name` and `codec_name` in `probe`. Format aliases stay grouped
 (for example, `matroska,webm`). These lists describe separate capabilities.
+The `rawvideo` and `f32le` readers serve internal pipes. Clive cannot
+auto-detect those headerless formats in standalone files.
 Check the actual file with `frame` or `levels` and try a short render.
 The container, stream profile, timing and edit requirements also determine
 whether a recording is usable. Use trusted local recordings. Clive restricts

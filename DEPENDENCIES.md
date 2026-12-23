@@ -53,8 +53,14 @@ notices and disclaimers, no endorsement) and [zlib](https://zlib.net/) API
 1.4 for PNG (Zlib, preserve the notice and mark modified source).
 For CPU AV1 decoding, FFmpeg links the platform's shared
 [dav1d](https://code.videolan.org/videolan/dav1d) library (1.5.5 in the local
-Linux build, BSD-2-Clause). Preserve its copyright, conditions and disclaimer in binary
-distribution materials and in redistributed source.
+Linux build, BSD-2-Clause). Preserve its copyright, conditions and disclaimer
+in binary distribution materials and in redistributed source.
+
+dav1d also includes the [Alliance for Open Media Patent License 1.0](https://code.videolan.org/videolan/dav1d/-/raw/1.5.5/doc/PATENTS).
+When relying on that grant, make Necessary Claims available under its terms
+and reproduce the license with the implementation. Section 1.2.1 specifies
+the source root for source distributions and accompanying written materials
+such as legal notices for binaries. Review these terms before distribution.
 
 The input regression test contains an original 24-byte AV1 keyframe.
 It was encoded once from a 64 × 64 YUV420p frame filled with 128 using
