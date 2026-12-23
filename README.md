@@ -287,8 +287,9 @@ budget. Clive reserves 24 descriptors for the workspace, picture and
 encoder, then budgets three per audio input for files and pipes. This is
 an estimate. Other processes and memory pressure can still affect a render.
 You can save and revise a project that exceeds the local budget. A render
-over budget stops before encoding and reports the peak and its output
-sample. Reduce overlap or export a less demanding range.
+over budget stops before encoding and reports the limiting resource,
+peak input count and 48 kHz output sample. The peak can fall in the
+limiter's preroll or lookahead. Reduce overlap or export a less demanding range.
 
 The render report includes `sources_used` (distinct keys), `peak_picture_inputs`
 and `peak_audio_inputs`. Storyline ranges include up to one second of earlier
@@ -445,9 +446,9 @@ use the decoder's BT.601 default. Inspect untagged footage visually.
 even for a short edit.
 Transcript requests cover up to two hours each. Projects and edit inputs
 are capped at 16 MiB including history. Branch before reaching this limit.
-Rendering runs in the foreground. Clive seeks at picture cuts and omissions.
-Repeated short shots can be slow, and on recordings with multi-second video
-gaps a seek may miss a held frame. Check those passages visually.
+Rendering runs in the foreground. When seeking across cuts and omissions,
+Clive keeps earlier frames so a held picture stays on screen until the
+next frame's timestamp. Repeated short shots can be slow.
 Each selected clip or sound still decodes audio from the start of its
 program or file to preserve processing and timing. Without a storyline,
 previews process the microphone mix from the start. There is no

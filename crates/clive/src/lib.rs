@@ -100,6 +100,10 @@ impl Media {
     }
 
     fn decode(&self, source: File, start_ms: u64) -> Command {
+        self.decode_input(source, start_ms, false)
+    }
+
+    fn decode_input(&self, source: File, start_ms: u64, keep_preroll: bool) -> Command {
         let mut cmd = self.tool("ffmpeg");
         cmd.stdin(source).args([
             "-nostdin",
@@ -116,6 +120,9 @@ impl Media {
         ]);
         if start_ms > 0 {
             cmd.args(["-ss", &format!("{start_ms}ms")]);
+            if keep_preroll {
+                cmd.arg("-noaccurate_seek");
+            }
         }
         cmd.args(["-i", "fd:"]);
         cmd
@@ -286,7 +293,8 @@ impl Media {
     }
 
     /// Verify the bundle and report input formats, audio and video codecs,
-    /// export presets, encoders, the simultaneous audio input budget and local speech file availability.
+    /// export presets, encoders, the simultaneous audio input budget and
+    /// local speech file availability.
     pub fn doctor(&self) -> Result<Value> {
         let input_codecs = self.decodable()?;
         for codec in "flac pcm_s24be alac vorbis prores dnxhd av1".split_whitespace() {
@@ -337,7 +345,7 @@ impl Media {
             });
         Ok(json!({
             "ffmpeg":"8.1.4", "input_codecs":input_codecs, "input_formats":input_formats,
-            "audio_input_limit":render::audio_input_limit()?,
+            "audio_input_limit":render::audio_input_limit()?.0,
             "presets":["preview","cpu-fallback","wav"],
             "encoders":["libvpx-vp9","libopus","pcm_s24le"], "speech_files":speech
         }))

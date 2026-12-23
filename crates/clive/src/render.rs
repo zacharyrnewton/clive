@@ -71,6 +71,9 @@ impl Drop for Decoder {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let Some(errors) = self.errors.take() {
+            let _ = errors.join();
+        }
     }
 }
 
@@ -130,8 +133,10 @@ fn views<'a>(
     pieces: &'a [Picture<'a>],
     output: Range,
 ) -> impl Iterator<Item = View<'a>> + Clone {
-    pieces
+    let start = pieces.partition_point(|p| p.at + p.length <= output.first);
+    pieces[start..]
         .iter()
+        .take_while(move |piece| piece.at < output.end)
         .filter_map(move |piece| {
             let start = output.first.max(piece.at);
             let end = output.end.min(piece.at + piece.length);
@@ -180,15 +185,21 @@ fn views<'a>(
         })
 }
 
-pub(crate) fn audio_input_limit() -> Result<usize> {
+pub(crate) fn audio_input_limit() -> Result<(usize, &'static str)> {
     use nix::sys::resource::{Resource, getrlimit};
-    const RESERVED_FDS: u64 = 24;
-    const FDS_PER_INPUT: u64 = 3;
+    const RESERVED_FDS: usize = 24;
+    const FDS_PER_INPUT: usize = 3;
     const MIN_CPU_BUDGET: usize = 24;
     let (files, _) = getrlimit(Resource::RLIMIT_NOFILE)?;
-    let descriptors = (files.saturating_sub(RESERVED_FDS) / FDS_PER_INPUT) as usize;
+    let files = usize::try_from(files).unwrap_or(usize::MAX);
+    let descriptors = files.saturating_sub(RESERVED_FDS) / FDS_PER_INPUT;
     let cpus = std::thread::available_parallelism().map_or(1, usize::from);
-    Ok(descriptors.min((2 * cpus).max(MIN_CPU_BUDGET)))
+    let cpu_budget = (2 * cpus).max(MIN_CPU_BUDGET);
+    Ok(if descriptors < cpu_budget {
+        (descriptors, "open-file limit")
+    } else {
+        (cpu_budget, "CPU budget")
+    })
 }
 
 fn layers<'a>(plan: &'a Assembly, range: Range) -> impl Iterator<Item = &'a Layer<'a>> {
@@ -202,7 +213,6 @@ fn audio_inputs<'a>(
     plan: Option<&'a Assembly<'a>>,
     microphones: &[&'a str],
     range: Range,
-    limit: usize,
 ) -> Result<(usize, BTreeSet<&'a str>)> {
     let mut required = BTreeSet::new();
     let mut program = plan.is_none();
@@ -234,8 +244,13 @@ fn audio_inputs<'a>(
             }
         }
     }
+    let (limit, constraint) = audio_input_limit()?;
     if peak > limit {
-        return Err(format!("mix needs {peak} simultaneous audio inputs at sample {at}, this machine allows {limit}. Reduce overlapping sounds or microphones, or raise the open file limit").into());
+        return Err(format!(
+            "mix needs {peak} simultaneous audio inputs at sample {at} on the 48 kHz output clock. \
+             The {constraint} allows {limit}. Reduce overlapping sounds or microphones"
+        )
+        .into());
     }
     if program {
         required.extend(microphones);
@@ -345,20 +360,27 @@ impl Media {
         } else {
             let (seek_ms, trim) = camera_seek(range.first, edit.rate);
             let start = origin_ms + seek_ms;
+            let program_start = if origin_ms > 0 && seek_ms > 0 {
+                format!("trim=start=-{seek_ms}ms,")
+            } else {
+                String::new()
+            };
             let filters = format!(
-                "fps={n}/{d}:start_time=0,trim=start_frame={trim},setpts=PTS-STARTPTS,{scale}"
+                "{program_start}fps={n}/{d}:start_time=0,trim=start_frame={trim},setpts=PTS-STARTPTS,{scale}"
             );
-            camera.decoder = Some(Decoder::start(self.decode(file, start).args([
-                "-map",
-                "0:v:0",
-                "-vf",
-                &filters,
-                "-frames:v",
-                &(range.end - range.first).to_string(),
-                "-f",
-                "rawvideo",
-                "pipe:1",
-            ]))?);
+            camera.decoder = Some(Decoder::start(
+                self.decode_input(file, start, seek_ms > 0).args([
+                    "-map",
+                    "0:v:0",
+                    "-vf",
+                    &filters,
+                    "-frames:v",
+                    &(range.end - range.first).to_string(),
+                    "-f",
+                    "rawvideo",
+                    "pipe:1",
+                ]),
+            )?);
         }
         Ok(camera)
     }
@@ -786,12 +808,7 @@ impl Media {
             first: clock(first).saturating_sub(LIMITER_PREROLL),
             end: (clock(end) + LIMITER_LOOKAHEAD).min(samples),
         };
-        let (peak_audio, mut required) = audio_inputs(
-            plan.as_ref(),
-            &inputs.microphones,
-            mix,
-            audio_input_limit()?,
-        )?;
+        let (peak_audio, mut required) = audio_inputs(plan.as_ref(), &inputs.microphones, mix)?;
         let program = [Picture {
             source: None,
             at: 0,
