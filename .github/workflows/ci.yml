@@ -24,11 +24,11 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y nasm libvpx-dev libopus-dev zlib1g-dev
+          sudo apt-get install -y nasm libvpx-dev libopus-dev libdav1d-dev zlib1g-dev
           scripts/build-media
       - if: runner.os == 'macOS'
         run: |
-          brew install libvpx opus pkgconf
+          brew install libvpx opus dav1d pkgconf
           scripts/build-media
       - run: scripts/check rust
 

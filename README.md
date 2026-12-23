@@ -11,10 +11,11 @@ This is a development build. The first interface is **clive-studio**.
 ## Build
 
 Follow [Contributing](CONTRIBUTING.md) for Rust and check tools. The media build
-needs a C compiler, make, pkg-config, curl, tar, xz, shasum, zlib, libvpx, Opus
-and on x86, NASM. On Ubuntu add `nasm pkg-config libvpx-dev libopus-dev zlib1g-dev
-libdigest-sha-perl curl xz-utils`. On Apple Silicon use Xcode command line tools
-and `brew install libvpx opus pkgconf`.
+needs a C compiler, make, pkg-config, curl, tar, xz, shasum, zlib, libvpx,
+Opus, dav1d and on x86, NASM. On Ubuntu add `nasm pkg-config libvpx-dev
+libopus-dev libdav1d-dev zlib1g-dev libdigest-sha-perl curl xz-utils`.
+On Apple Silicon use Xcode command line tools and
+`brew install libvpx opus dav1d pkgconf`.
 
 ```sh
 scripts/build-media
@@ -28,6 +29,28 @@ executables and replaceable shared libraries in `target/media`. Keep the
 executable in a sibling directory or set `CLIVE_BUNDLE` to that trusted
 installation. Clive never searches PATH for media tools. See the
 [dependency inventory](DEPENDENCIES.md) before distributing binaries.
+
+### Input support
+
+The bundle enables FFmpeg's available native decoders and parsers under
+LGPL 2.1 or later. Clive uses dav1d for CPU decoding of AV1. Input
+containers are selected for local, single-file recordings. Exports remain
+VP9/Opus WebM and 24-bit PCM WAV.
+
+- Video containers include MP4/MOV, Matroska/WebM, AVI, MXF, MPEG-TS,
+  MPEG-PS, DV, ASF, FLV, IVF and YUV4MPEG. Examples of video codecs are
+  H.264, HEVC, AV1, VP8, VP9, ProRes and DNxHD/DNxHR.
+- Audio inputs include WAV, Wave64, AIFF, CAF, AU, FLAC, MP3, Ogg,
+  standalone AAC and audio in video files. These can carry codecs such
+  as ALAC, AAC, Opus, Vorbis and big- or little-endian PCM.
+- Still images use PNG or JPEG.
+
+Run `clive-studio doctor | jq '.input_codecs'` for the installed bundle's
+audio and video codec names. Compare them with `codec_name` in `probe`.
+Check the actual file with `frame` or `levels` and try a short render.
+The container, stream profile, timing and edit requirements also determine
+whether a recording is usable. Use trusted local recordings. Clive restricts
+media access to file descriptors and runs decoders without a sandbox.
 
 ## Choose a workspace
 
@@ -291,13 +314,8 @@ No models are downloaded by Clive.
 
 ### Current limits
 
-The build reads MP4/MOV, Matroska/WebM, FLAC, WAV, MP3, PNG and JPEG. Video decoders
-include H.264, HEVC, VP8 and VP9. Audio decoders include AAC, FLAC, MP3, Opus and
-little-endian PCM (16/24-bit integer or 32-bit float). Big-endian camera
-audio is unsupported.
-
-Use up to eight sources. Use the first
-video and audio streams in each file. Use SDR and square pixels. Clive
+Use up to eight sources. Clive uses the first video and audio streams
+in each file. Use SDR and square pixels. Clive
 rejects tagged HLG, PQ, BT.2020 primaries and non-square pixels. When a YUV
 video has no matrix tag, frame extraction and rendering assume BT.709 at
 1280 pixels wide or 720 lines and above. Smaller untagged video and JPEGs
@@ -323,8 +341,9 @@ sides of the split, chroma values, tone placement, microphone lag and
 sample count. The audio benchmark generates staggered stereo FLAC and AAC
 in MP4 plus a WAV reference with a separate tone. It checks offset evidence
 across a cut, overlapping signals, gain changes, exact samples, a preview
-across the join, a revised mix and a repeat render after undo. Timings are
-observational.
+across the join, a revised mix and a repeat render after undo. A separate
+test combines an AV1 keyframe in IVF with 24-bit big-endian AIFF and checks
+the decoded WebM picture and tone. Timings are observational.
 
 See [applications](apps/), [libraries](crates/), [security](SECURITY.md)
 and [contribution rules](CONTRIBUTING.md). Clive uses [Apache-2.0](LICENSE).

@@ -107,8 +107,13 @@ impl Media {
             String::from_utf8(run(self.tool("ffmpeg").args(["-hide_banner", "-codecs"]))?)?;
         Ok(codecs
             .lines()
-            .filter(|line| line.trim_start().starts_with('D'))
-            .filter_map(|line| line.split_whitespace().nth(1).map(str::to_owned))
+            .filter_map(|line| {
+                let mut words = line.split_whitespace();
+                match words.next()?.as_bytes() {
+                    [b'D', _, b'A' | b'V', ..] => words.next().map(str::to_owned),
+                    _ => None,
+                }
+            })
             .collect())
     }
 
@@ -265,12 +270,15 @@ impl Media {
         Ok(())
     }
 
-    /// Verify the media bundle and report local speech file availability.
+    /// Verify the bundle and report audio and video codec names recognized by the editor.
     pub fn doctor(&self) -> Result<Value> {
         for (option, required) in [
             ("-encoders", "libvpx-vp9 libopus pcm_s24le"),
-            ("-decoders", "flac"),
-            ("-demuxers", "flac wav"),
+            (
+                "-decoders",
+                "flac pcm_s24be alac vorbis prores dnxhd libdav1d",
+            ),
+            ("-demuxers", "flac wav aiff caf ogg avi mxf mpegts ivf"),
             ("-muxers", "wav"),
             ("-bsfs", "vp9_superframe"),
             (
@@ -293,9 +301,11 @@ impl Media {
             .is_some_and(|dir| {
                 dir.join("whisper-cli").is_file() && dir.join("small.en.bin").is_file()
             });
-        Ok(
-            json!({"ffmpeg":"8.1.4","presets":["preview","cpu-fallback","wav"],"encoders":["libvpx-vp9","libopus","pcm_s24le"],"speech_files":speech}),
-        )
+        Ok(json!({
+            "ffmpeg":"8.1.4", "input_codecs":self.decodable()?,
+            "presets":["preview","cpu-fallback","wav"],
+            "encoders":["libvpx-vp9","libopus","pcm_s24le"], "speech_files":speech
+        }))
     }
 }
 

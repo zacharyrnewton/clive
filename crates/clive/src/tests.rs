@@ -678,3 +678,71 @@ fn audio_master_from_staggered_originals() -> Result<()> {
     assert_eq!(render("restored.wav", None)?, full);
     Ok(())
 }
+
+#[test]
+#[ignore = "requires scripts/build-media"]
+fn av1_picture_and_big_endian_aiff_audio() -> Result<()> {
+    let media = Media::bundled()?;
+    let report = media.doctor()?;
+    let codecs = report["input_codecs"].as_array().unwrap();
+    for codec in ["av1", "pcm_s24be", "alac", "dnxhd", "prores", "vorbis"] {
+        assert!(codecs.contains(&json!(codec)), "{codec}");
+    }
+    let temp = Scratch::new();
+    let dir = Directory::open(&temp.0)?;
+    let gray_av1_keyframe = [
+        18, 0, 10, 10, 0, 0, 0, 2, 175, 255, 159, 95, 48, 8, 50, 8, 16, 0, 128, 0, 50, 76, 127, 64,
+    ];
+    dir.create("gray.ivf", |mut out| {
+        out.write_all(b"DKIF\0\0\x20\0AV01\x40\0\x40\0")?;
+        for field in [1u32, 1, 1, 0, gray_av1_keyframe.len() as u32, 0, 0] {
+            out.write_all(&field.to_le_bytes())?;
+        }
+        out.write_all(&gray_av1_keyframe)?;
+        Ok(())
+    })?;
+    dir.create("mic.aiff", |mut out| {
+        let mut samples = Vec::new();
+        for i in 0..48000 {
+            let tone = (std::f64::consts::TAU * i as f64 / 48.).sin();
+            samples.extend_from_slice(&((tone * 524288.) as i32).to_be_bytes()[1..]);
+        }
+        let bytes = samples.len() as u32;
+        out.write_all(b"FORM")?;
+        out.write_all(&(bytes + 46).to_be_bytes())?;
+        out.write_all(b"AIFFCOMM\0\0\0\x12\0\x01")?;
+        out.write_all(&48000u32.to_be_bytes())?;
+        out.write_all(b"\0\x18\x40\x0e\xbb\x80\0\0\0\0\0\0SSND")?;
+        out.write_all(&(bytes + 8).to_be_bytes())?;
+        out.write_all(&[0; 8])?;
+        out.write_all(&samples)?;
+        Ok(())
+    })?;
+    let edit = serde_json::from_value(json!({
+        "size":[64,64],"rate":[1,1],"start_ms":0,"end_ms":1000,
+        "sources":{"cam":{"file":"gray.ivf"},"mic":{"file":"mic.aiff","gain_db":0}},
+        "shots":[{"at_ms":0,"angle":"cam"}]
+    }))?;
+    media.change(&dir, &dir, "input.clive", 0, Change::Apply(edit), false)?;
+    let project = Project::load(&dir, "input.clive")?;
+    dir.create("out.webm", |file| {
+        media.render(&project, &dir, file, Preset::CpuFallback, None)
+    })?;
+    let pixels = run(media
+        .decode(dir.read("out.webm")?, 0)
+        .args(["-an", "-f", "rawvideo", "pipe:1"]))?;
+    assert_eq!(pixels.len(), 64 * 64 * 3 / 2);
+    assert!(pixels.iter().all(|v| v.abs_diff(128) <= 2));
+    let audio = media.waveform(dir.read("out.webm")?)?;
+    assert_eq!(audio.len(), 8000);
+    let mut cycle = [0.; 8];
+    for (i, sample) in audio.iter().enumerate() {
+        cycle[i % 8] += sample / 1000.;
+    }
+    let amplitude = cycle.into_iter().map(f32::abs).fold(0., f32::max);
+    assert!(
+        (0.06..0.11).contains(&amplitude),
+        "1 kHz amplitude {amplitude}"
+    );
+    Ok(())
+}
