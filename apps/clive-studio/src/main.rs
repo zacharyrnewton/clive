@@ -14,10 +14,12 @@ const USAGE: &str = "clive-studio MEDIA_DIR WORK_DIR <command>
   upgrade PROJECT REVISION
   show PROJECT [--edit]
   render PROJECT preview|cpu-fallback OUT.webm [FIRST_FRAME END_FRAME]
+  render PROJECT wav OUT.wav [FIRST_SAMPLE END_SAMPLE]
   probe FILE
   levels FILE THRESHOLD_DB JOIN_MS
+  align REFERENCE FILE [AT_MS]
   compare REFERENCE FILE RADIUS_MS [CENTER_MS]
-  sync PROJECT EXPORT.webm
+  sync PROJECT EXPORT
   check FILE
   frame FILE TIME_MS WIDTH OUT.png
   transcribe FILE TIME_MS LENGTH_MS OUT.srt
@@ -55,7 +57,7 @@ fn execute(args: &[String]) -> Result<Value> {
             return Ok(serde_json::to_value(p.edit())?);
         }
         return Ok(
-            json!({"revision":p.revision,"frames":p.edit().frames()?,"edit":p.edit(),"log":p.log()}),
+            json!({"revision":p.revision,"frames":p.edit().frames()?,"samples":p.edit().sample_count()?,"edit":p.edit(),"log":p.log()}),
         );
     }
     let tools = Media::bundled()?;
@@ -80,7 +82,8 @@ fn execute(args: &[String]) -> Result<Value> {
             let preset = match preset.as_str() {
                 "preview" => Preset::Preview,
                 "cpu-fallback" => Preset::CpuFallback,
-                _ => return Err("choose preview or cpu-fallback for this VP9/Opus build".into()),
+                "wav" => Preset::Wav,
+                _ => return Err("choose preview, cpu-fallback or wav".into()),
             };
             let span = match tail {
                 [] => None,
@@ -97,6 +100,13 @@ fn execute(args: &[String]) -> Result<Value> {
         ("check", [file]) => return tools.check(src.read(file)?),
         ("sync", [name, file]) => {
             return tools.sync(&Project::load(&dst, name)?, &src, dst.read(file)?);
+        }
+        ("align", [a, b, at @ ..]) if at.len() <= 1 => {
+            return tools.align(
+                src.read(a)?,
+                src.read(b)?,
+                at.first().map(|v| v.parse()).transpose()?,
+            );
         }
         ("compare", [a, b, radius, center @ ..]) if center.len() <= 1 => {
             let center = center.first().map_or(Ok(0), |v| v.parse())?;
@@ -143,7 +153,7 @@ fn main() -> ExitCode {
                 ),
                 "render" => (
                     "render_failed",
-                    "Check doctor, input coverage and a fresh WebM filename.",
+                    "Check doctor, input coverage and a fresh output filename.",
                 ),
                 "doctor" => (
                     "bundle_failed",

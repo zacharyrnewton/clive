@@ -19,11 +19,11 @@ cd "ffmpeg-$version"
     --disable-everything --disable-debug --disable-doc --disable-ffplay \
     --enable-libvpx --enable-libopus --enable-zlib \
     --enable-protocol=pipe,fd \
-    --enable-demuxer=mov,matroska,wav,mp3,image_png_pipe,image_jpeg_pipe,rawvideo,pcm_f32le \
-    --enable-bsf=vp9_superframe --enable-indev=lavfi --enable-muxer=null,webm,wav,pcm_f32le,rawvideo,image2pipe \
-    --enable-decoder=h264,hevc,vp8,vp9,aac,opus,mp3float,pcm_s16le,pcm_s24le,pcm_f32le,png,mjpeg,rawvideo \
-    --enable-encoder=wrapped_avframe,libvpx_vp9,libopus,pcm_s16le,pcm_f32le,png,rawvideo \
-    --enable-parser=h264,hevc,vp9,opus,aac,mpegaudio,png,mjpeg \
-    --enable-filter=scale,pad,format,fps,setsar,trim,setpts,atrim,asetpts,aresample,aformat,transpose,hflip,vflip,rotate,ebur128,astats,blackdetect,freezedetect,highpass,volume,alimiter,acompressor,afade,amix,asplit,concat,fade,crop,sine
+    --enable-demuxer=mov,flac,matroska,wav,mp3,image_png_pipe,image_jpeg_pipe,rawvideo,pcm_f32le \
+    --enable-bsf=vp9_superframe --enable-indev=lavfi --enable-muxer=null,flac,mp4,webm,wav,pcm_f32le,rawvideo,image2pipe \
+    --enable-decoder=h264,flac,hevc,vp8,vp9,aac,opus,mp3float,pcm_s16le,pcm_s24le,pcm_f32le,png,mjpeg,rawvideo \
+    --enable-encoder=wrapped_avframe,flac,aac,pcm_s24le,libvpx_vp9,libopus,pcm_s16le,pcm_f32le,png,rawvideo \
+    --enable-parser=h264,flac,hevc,vp9,opus,aac,mpegaudio,png,mjpeg \
+    --enable-filter=scale,pad,format,fps,setsar,trim,setpts,atrim,asetpts,aresample,aformat,transpose,hflip,vflip,rotate,ebur128,astats,blackdetect,freezedetect,highpass,volume,alimiter,acompressor,afade,aeval,apad,adelay,amix,asplit,concat,fade,crop,sine
 make -j"${JOBS:-6}"
 make install

@@ -107,7 +107,7 @@ fn fractional_clocks_round_absolute_endpoints_without_drift() -> Result<()> {
     e.shots.truncate(1);
     e.omit_ms = vec![[e.start_ms + 67, e.start_ms + 100]];
     assert_eq!(e.frames()?, 3);
-    assert_eq!(e.audio_spans(48000), [[0, 3203], [4804, 6406]]);
+    assert_eq!(e.audio_spans(), [[0, 3203], [4804, 6406]]);
     Ok(())
 }
 
@@ -475,5 +475,189 @@ fn multicam_render_and_preview() -> Result<()> {
     assert!(project.original(&dir, "a", true).is_err());
     let error = apply(edit(), 6, false).unwrap_err();
     assert!(error.to_string().contains("media changed for a"), "{error}");
+    Ok(())
+}
+
+fn dialogue() -> Edit {
+    serde_json::from_value(json!({
+        "audio":{"start_sample":17,"end_sample":384030,"omit_samples":[[168023,204028]]},
+        "sources":{
+            "a":{"file":"a.flac","offset_samples":123456,"gain_db":0,
+                "gain_points":[{"at_sample":17,"db":-12},{"at_sample":96017,"db":-12},
+                               {"at_sample":144017,"db":0}]},
+            "b":{"file":"b.mp4","offset_samples":-24001,"pad_silence":true,"gain_db":0}
+        }
+    }))
+    .unwrap()
+}
+
+#[test]
+fn audio_requires_one_clock_and_ordered_gain_points() -> Result<()> {
+    let e = dialogue();
+    assert_eq!(e.sample_count()?, 348008);
+    assert_eq!(e.audio_spans(), [[0, 168006], [204011, 384013]]);
+    for (path, invalid) in [
+        ("/audio/omit_samples", json!([[17, 20]])),
+        ("/audio/omit_samples", json!([[30, 50], [40, 70]])),
+        ("/audio/end_sample", json!(u64::MAX)),
+        ("/sources/a/offset_samples", json!(i64::MIN)),
+        ("/sources/a/gain_points/1/at_sample", json!(17)),
+        ("/sources/a/gain_points/0/db", json!(100)),
+        ("/sources/b/pad_silence", json!(false)),
+    ] {
+        let mut val = serde_json::to_value(&e)?;
+        *val.pointer_mut(path).unwrap() = invalid;
+        assert!(
+            serde_json::from_value::<Edit>(val)?.frames().is_err(),
+            "{path}"
+        );
+    }
+    let mut mixed = edit();
+    mixed.audio = e.audio;
+    assert!(mixed.frames().is_err());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires scripts/build-media"]
+fn audio_master_from_staggered_originals() -> Result<()> {
+    let media = Media::bundled()?;
+    let temp = Scratch::new();
+    let dir = Directory::open(&temp.0)?;
+    let record = |name: &str, format: &[&str], samples: &[f32]| {
+        dir.create(name, |out| {
+            let mut process = media
+                .tool("ffmpeg")
+                .args([
+                    "-v", "error", "-f", "f32le", "-ar", "48000", "-ac", "1", "-i", "pipe:0",
+                ])
+                .args(format)
+                .arg("fd:")
+                .stdin(Stdio::piped())
+                .stdout(out)
+                .spawn()?;
+            let mut pipe = std::io::BufWriter::new(process.stdin.take().unwrap());
+            for x in samples {
+                pipe.write_all(&x.to_le_bytes())?;
+            }
+            pipe.flush()?;
+            drop(pipe);
+            assert!(process.wait()?.success());
+            Ok(())
+        })
+    };
+    let mut a = vec![0.; 123456 + 384030];
+    let mut b = vec![0.; 384030 - 24001];
+    let mut reference = Vec::new();
+    let mut seed = 123u32;
+    let mut burst = |i: usize| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let gain = (((i / 2537 * 37) ^ (i / 871)) % 23) as f32 / 23.;
+        (seed as i32 as f32 / i32::MAX as f32) * gain * 0.06
+    };
+    for i in 17..384030 {
+        let left = if i < 290000 { burst(i) } else { 0. };
+        let right = if i >= 144000 { burst(i + 1171) } else { 0. };
+        a[i + 123456] = left;
+        if i >= 24001 {
+            b[i - 24001] = right;
+        }
+        if !(168023..204028).contains(&i) {
+            reference.push(left + right + 0.002 * (i as f32 * 0.043).sin());
+        }
+    }
+    record(
+        "a.flac",
+        &[
+            "-ac",
+            "2",
+            "-c:a",
+            "flac",
+            "-sample_fmt",
+            "s32",
+            "-f",
+            "flac",
+        ],
+        &a,
+    )?;
+    record("b.mp4", &["-c:a", "aac", "-b:a", "192k", "-f", "mp4"], &b)?;
+    record("ref.wav", &["-c:a", "pcm_s24le", "-f", "wav"], &reference)?;
+    let stream = &media.probe(dir.read("a.flac")?)?["streams"][0];
+    assert_eq!(stream["bits_per_raw_sample"], "24");
+    assert_eq!(stream["channels"], 2);
+    for (at, file, lag) in [
+        (1000, "a.flac", 123473),
+        (4800, "a.flac", 159478),
+        (6100, "b.mp4", 12021),
+    ] {
+        let found = media.align(dir.read("ref.wav")?, dir.read(file)?, Some(at))?;
+        println!("{file} {found}");
+        assert!(found[0]["lag_samples"].as_i64().unwrap().abs_diff(lag) <= 3);
+        assert_eq!(found[0]["uncertain"], false);
+    }
+    let name = "mix.clive";
+    let save = |edit, rev| media.change(&dir, &dir, name, rev, Change::Apply(edit), false);
+    let render = |file: &str, range| -> Result<Vec<u8>> {
+        let project = Project::load(&dir, name)?;
+        let report = dir.create(file, |out| {
+            media.render(&project, &dir, out, Preset::Wav, range)
+        })?;
+        let qc = media.check(dir.read(file)?)?;
+        println!("{file} {report} {qc}");
+        assert_eq!(qc["samples"], report["samples"]);
+        run(media
+            .decode(dir.read(file)?, 0)
+            .args(["-f", "f32le", "pipe:1"]))
+    };
+    let report = save(dialogue(), 0)?;
+    assert_eq!(report["samples"], reference.len());
+    let full = render("full.wav", None)?;
+    let stream = &media.probe(dir.read("full.wav")?)?["streams"][0];
+    assert_eq!(stream["codec_name"], "pcm_s24le");
+    assert_eq!(stream["sample_rate"], "48000");
+    assert_eq!(stream["channels"], 1);
+    assert_eq!(stream["duration_ts"], reference.len());
+    assert_eq!(
+        render("join.wav", Some([157003, 180008]))?,
+        full[157003 * 4..180008 * 4]
+    );
+    let project = Project::load(&dir, name)?;
+    let sync = media.sync(&project, &dir, dir.read("full.wav")?)?;
+    for id in ["a", "b"] {
+        assert!(
+            sync["microphones"][id][0]["lag_samples"]
+                .as_i64()
+                .unwrap()
+                .abs()
+                <= 6,
+            "{sync}"
+        );
+    }
+    let mut next = project.edit().clone();
+    next.sources.get_mut("a").unwrap().gain_points.clear();
+    save(next, 1)?;
+    let flat = render("flat.wav", None)?;
+    let sample =
+        |bytes: &[u8], i: usize| f32::from_le_bytes(bytes[4 * i..4 * i + 4].try_into().unwrap());
+    for (i, db) in [(48000, -12.), (120000, -6.), (150000, 0.)] {
+        let energy = |bytes: &[u8]| {
+            (i - 100..i + 100)
+                .map(|n| sample(bytes, n).powi(2))
+                .sum::<f32>()
+        };
+        assert!((10. * (energy(&full) / energy(&flat)).log10() - db).abs() < 0.1);
+    }
+    for i in [48000, 210000, 310000] {
+        let signal = |shift: isize| {
+            (i..i + 8000)
+                .map(|n: usize| sample(&flat, n) * reference[n.checked_add_signed(shift).unwrap()])
+                .sum::<f32>()
+        };
+        for shift in [-1, 1] {
+            assert!(signal(0) > signal(shift), "sample {i}");
+        }
+    }
+    media.change(&dir, &dir, name, 2, Change::Undo, false)?;
+    assert_eq!(render("restored.wav", None)?, full);
     Ok(())
 }

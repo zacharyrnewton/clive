@@ -10,7 +10,7 @@ esac
 
 export CLIVE_BUNDLE="${CLIVE_BUNDLE:-$PWD/target/media}"
 if [[ $mode == media ]]; then
-    cargo test --release -p clive --locked multicam_render_and_preview -- --ignored --nocapture
+    cargo test --release -p clive --locked --lib -- --ignored --nocapture
     exit 0
 fi
 

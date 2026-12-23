@@ -3,7 +3,9 @@ mod project;
 mod render;
 mod workspace;
 
-pub use project::{Batch, Change, Edit, Project, RevisionConflict, Shot, Source};
+pub use project::{
+    AudioTimeline, Batch, Change, Edit, GainPoint, Project, RevisionConflict, Shot, Source,
+};
 pub use render::Preset;
 pub use workspace::Directory;
 
@@ -115,7 +117,7 @@ impl Media {
         let entries = concat!(
             "format=duration,start_time,size,format_name:",
             "stream=index,codec_type,codec_name,width,height,pix_fmt,start_time,duration,",
-            "time_base,r_frame_rate,avg_frame_rate,sample_rate,channels,nb_frames,",
+            "time_base,r_frame_rate,avg_frame_rate,sample_rate,channels,nb_frames,duration_ts,bits_per_sample,bits_per_raw_sample,",
             "color_space,color_range,color_transfer,color_primaries,sample_aspect_ratio"
         );
         let data = run(self.tool("ffprobe").stdin(source).args([
@@ -263,24 +265,25 @@ impl Media {
         Ok(())
     }
 
-    /// Verify both render presets and report local speech file availability.
+    /// Verify the media bundle and report local speech file availability.
     pub fn doctor(&self) -> Result<Value> {
         for (option, required) in [
-            ("-encoders", "libvpx-vp9 libopus"),
+            ("-encoders", "libvpx-vp9 libopus pcm_s24le"),
+            ("-decoders", "flac"),
+            ("-demuxers", "flac"),
             ("-bsfs", "vp9_superframe"),
             (
                 "-filters",
-                "scale pad format fps trim setpts atrim asetpts aresample aformat highpass volume acompressor alimiter amix asplit afade concat fade astats",
+                "scale pad format fps trim setpts atrim asetpts aresample aformat highpass volume acompressor alimiter amix asplit afade aeval adelay apad concat fade astats ebur128",
             ),
         ] {
             let listing =
                 String::from_utf8(run(self.tool("ffmpeg").args(["-hide_banner", option]))?)?;
             for item in required.split_whitespace() {
                 if !listing.split_whitespace().any(|name| name == item) {
-                    return Err(format!(
-                        "missing {item} for both presets, run scripts/build-media"
-                    )
-                    .into());
+                    return Err(
+                        format!("missing {item} in media bundle, run scripts/build-media").into(),
+                    );
                 }
             }
         }
@@ -290,7 +293,7 @@ impl Media {
                 dir.join("whisper-cli").is_file() && dir.join("small.en.bin").is_file()
             });
         Ok(
-            json!({"ffmpeg":"8.1.4","presets":["preview","cpu-fallback"],"encoders":["libvpx-vp9","libopus"],"speech_files":speech}),
+            json!({"ffmpeg":"8.1.4","presets":["preview","cpu-fallback","wav"],"encoders":["libvpx-vp9","libopus","pcm_s24le"],"speech_files":speech}),
         )
     }
 }
