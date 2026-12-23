@@ -293,38 +293,50 @@ fn discover(a: &[f32], b: &[f32], at_ms: Option<usize>) -> Result<Vec<Value>> {
     } else {
         loud_windows(a, 0, a.len()).collect()
     };
-    let levels: Vec<_> = b
-        .as_chunks::<STEP>()
-        .0
-        .iter()
-        .map(|x| rms(x) as f32)
-        .collect();
+    let envelope = |wave: &[f32]| {
+        wave.as_chunks::<STEP>()
+            .0
+            .iter()
+            .map(|x| rms(x).sqrt() as f32)
+            .collect::<Vec<_>>()
+    };
+    let levels = envelope(b);
     let mut result = vec![];
     for at in windows {
         let block = &a[at..at + WINDOW];
-        let pattern: Vec<_> = block
-            .as_chunks::<STEP>()
-            .0
-            .iter()
-            .map(|x| rms(x) as f32)
-            .collect();
-        let mut peaks: Vec<_> = levels
-            .windows(pattern.len())
-            .enumerate()
-            .map(|(i, window)| (i * STEP, correlation(&pattern, window)))
-            .collect();
-        let mut matches = vec![];
-        for _ in 0..6 {
-            let Some(&(center, _)) = peaks.iter().max_by(|a, b| a.1.total_cmp(&b.1)) else {
-                break;
-            };
-            peaks.retain(|(n, _)| n.abs_diff(center) > HZ / 10);
-            matches.push(best_match(block, b, center, STEP * 2));
+        let mut matches: Vec<(usize, f64)> = vec![];
+        for margin in [HZ, 0] {
+            let first = at.saturating_sub(margin);
+            let stop = (at + WINDOW + margin).min(a.len());
+            if stop - first > b.len() {
+                continue;
+            }
+            let pattern = envelope(&a[first..stop]);
+            let mut peaks: Vec<_> = levels
+                .windows(pattern.len())
+                .enumerate()
+                .map(|(i, window)| {
+                    (
+                        (i * STEP + at - first).min(b.len() - WINDOW),
+                        correlation(&pattern, window),
+                    )
+                })
+                .collect();
+            for _ in 0..6 {
+                let Some(&(center, _)) = peaks.iter().max_by(|a, b| a.1.total_cmp(&b.1)) else {
+                    break;
+                };
+                peaks.retain(|(n, _)| n.abs_diff(center) > HZ / 10);
+                let candidate = best_match(block, b, center, STEP * 2);
+                if !matches.iter().any(|&(n, _)| n.abs_diff(candidate.0) < STEP) {
+                    matches.push(candidate);
+                }
+            }
         }
         matches.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
         let mut row = evidence(at, matches[0]);
         row["uncertain"] =
-            json!(matches[0].1 < 0.45 || matches.get(1).is_some_and(|m| matches[0].1 - m.1 < 0.08));
+            json!(matches[0].1 < 0.55 || matches.get(1).is_some_and(|m| matches[0].1 - m.1 < 0.08));
         result.push(row);
     }
     Ok(result)

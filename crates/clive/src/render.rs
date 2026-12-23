@@ -291,7 +291,7 @@ impl Media {
             filters.push_str(&format!(",highpass=f=70,volume={gain:.8}dB"));
             if !s.gain_points.is_empty() {
                 let db = envelope(&s.gain_points, edit.start_sample());
-                filters.push_str(&format!(",aeval='val(0)*pow(10,({db})/20)':c=mono"));
+                filters.push_str(&format!(",aeval='val(0)*pow(10,({db})/20)':c=same"));
             }
             filters.push_str(&format!(
                 ",acompressor=threshold=0.12:ratio=2.5:attack=8:release=180:makeup=1.4[a{index}];"

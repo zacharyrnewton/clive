@@ -1,9 +1,9 @@
 # Clive
 
-Clive is a local video editor for agents on Linux and macOS. Inspect recordings,
-choose a cut and render a multicamera program on the CPU. The Rust engine
+Clive is a local audio and video editor for agents on Linux and macOS.
+Inspect recordings, choose a cut and render on the CPU. The Rust engine
 validates the edit, keeps microphones running across camera switches and
-writes a new WebM. Originals stay in place. No network, GPU or display is
+writes a new WebM or WAV. Originals stay in place. No network, GPU or display is
 needed to edit.
 
 This is a development build. The first interface is **clive-studio**.
@@ -29,7 +29,7 @@ executable in a sibling directory or set `CLIVE_BUNDLE` to that trusted
 installation. Clive never searches PATH for media tools. See the
 [dependency inventory](DEPENDENCIES.md) before distributing binaries.
 
-## Make a cut
+## Choose a workspace
 
 Choose existing directories for read access and for generated files.
 Commands take individual filenames within these directories. Use a separate,
@@ -53,6 +53,69 @@ Each `.clive` project is one versioned JSON file. It stores the accepted
 edit, source fingerprints, revision and history. Keep the original
 recordings in the media directory. Rename older `.clive.json` files to
 end in `.clive` before opening them.
+
+## Make an audio master
+
+Rebuild the bundle and CLI together for FLAC and WAV support. Check the
+first audio stream in each recording with `probe`. Use `align` on a shared
+sound to find an unknown offset. Confirm it at several positions before
+applying a cut. Here the event is 2.5 seconds later in the FLAC and both
+files cover ten seconds from their respective starting points.
+
+```sh
+clive-studio media work probe guest.flac
+clive-studio media work align host.mp4 guest.flac
+clive-studio media work apply dialogue.clive 0 <<'JSON'
+{
+  "audio": {"end_sample": 480000, "omit_samples": [[144007, 168011]]},
+  "sources": {
+    "host": {"file": "host.mp4", "gain_db": 0},
+    "guest": {
+      "file": "guest.flac", "gain_db": 2, "offset_samples": 120000,
+      "gain_points": [
+        {"at_sample": 0, "db": -12},
+        {"at_sample": 48000, "db": -12},
+        {"at_sample": 60000, "db": 0}
+      ]
+    }
+  }
+}
+JSON
+clive-studio media work render dialogue.clive wav join.wav 96000 192000
+clive-studio media work render dialogue.clive wav master.wav
+clive-studio work work check master.wav
+clive-studio media work sync dialogue.clive master.wav
+```
+
+An `audio` edit uses integer samples at 48 kHz on the shared recording
+clock. Omit all picture fields, shots and millisecond cuts. `start_sample`
+defaults to zero. `end_sample` can be up to 24 hours. Ranges include their
+start and exclude their end. Each of up to 32 ordered interior omissions
+must leave at least one sample on each side. The example removes 24,004
+samples and leaves 455,996. Clive applies short ramps at the join.
+
+- Each microphone needs `gain_db`. Its first input sample is `start_sample`
+  plus its signed `offset_samples`. Alternatively, set `offset_ms` for whole
+  milliseconds. Recordings must cover the edit. In audio-only projects,
+  set `"pad_silence": true` on a mic to allow a late start or early finish.
+  The recording must still overlap the source range.
+- Both audio and video edits accept `gain_points`. Set up to 512 points
+  across all microphones in increasing order per mic. Use the uncut shared
+  48 kHz clock, before source offsets, within the edit including its endpoint.
+  Clive interpolates additional gain linearly in dB and holds the first and
+  last values outside the points. The guest starts at −10 dB and rises to
+  +2 dB between 1 and 1.25 seconds. Base gain is −60 to +36 dB, adjustment
+  is −120 to +36 dB, and combined gain cannot exceed +36 dB.
+- `render PROJECT wav OUT.wav [FIRST_SAMPLE END_SAMPLE]` exports mono 24-bit
+  PCM at 48 kHz, using RF64 for large files. Optional preview bounds refer
+  to **output** samples after omissions. A video project can also export
+  its mix as WAV with the existing frame-aligned cuts. Check `samples`
+  in `show`, the render report and `check` against one another.
+
+Reopen with `show` to revise the mix. Use the same revision, dry-run and
+undo workflow as for a picture edit. Every export reads the original tracks.
+
+## Make a multicamera cut
 
 Send a complete edit to `apply` on stdin. This example assumes two
 synchronized recordings at least 13 seconds long, each with one microphone.
@@ -87,7 +150,7 @@ clive-studio work work check program.webm
 clive-studio media work sync show.clive program.webm
 ```
 
-### Revise the cut
+## Revise the cut
 
 `show PROJECT --edit` prints the accepted edit with Clive's shot IDs.
 Keep each `id` when changing its shot's time, camera or optional `label`.
@@ -148,7 +211,7 @@ version 2. To upgrade immediately without changing the edit, revision or
 undo stack, use the current revision from `show`, for example
 `clive-studio media work upgrade show.clive 4`.
 
-### Timing and mix
+### Picture timing and mix
 
 - Times are integer milliseconds on a common source clock. Ranges include
   their start and exclude their end. A positive source `offset_ms` reads
@@ -176,13 +239,21 @@ undo stack, use the current revision from `show`, for example
   Each mic gets a 70 Hz high pass, gain and speech compression. Adjust
   `master_db` before the peak limiter. `fade_ms` fades picture and sound
   at the outer edges. Inspect loudness and true peaks after encoding.
-- Both presets use software VP9 and Opus. Preview caps width at 640.
+- Both WebM presets use software VP9 and Opus. Preview caps width at 640.
   `cpu-fallback` preserves the canvas size. Neither preset copies source chapters.
 
 ### Evidence
 
 `levels` groups 20 ms RMS blocks above a dBFS threshold, joining gaps up
-to the final argument in ms. `compare` estimates lag on **shared** audio.
+to the final argument in ms. `align REFERENCE FILE [AT_MS]` searches the
+second recording for a shared half-second beginning at `AT_MS` in the
+first. Omit the time for one loud window per minute. Clive shortlists
+similar volume patterns and checks waveform correlation. Treat weak or
+ambiguous matches marked `uncertain` as leads only. If a published mix
+has music or a cut, check several cues on both sides. Offsets that jump
+can reveal a missing passage. The editor chooses any omission.
+
+`compare` verifies an estimated lag on **shared** audio.
 A positive value means the event is later in the second recording. For
 separately started cameras, find a shared cue with `levels` or a transcript.
 If it occurs about five seconds later in the second file, run
@@ -191,8 +262,10 @@ estimate. The radius is 1–2000 ms and the signed estimate defaults to zero.
 The reported `lag_ms` includes the estimate. For example, a consistent 5044
 means use `offset_ms` of 5044 on the second source when the first uses zero.
 
-`sync` compares the edited microphone signals to a complete export. Both
-commands sample a loud half second per minute at 8 kHz. Silence, repeated
+`sync` compares the edited microphone signals to a complete export.
+`compare` and `sync` sample a loud half second per minute. All three
+alignment tools analyze mono at 8 kHz and report `lag_ms` and its 48 kHz
+equivalent `lag_samples` in steps of six samples. Silence, repeated
 patterns and overlapping voices can give ambiguous correlations. A zero
 lag in `sync` confirms mix timing only. Inspect frames and preview lip sync.
 
@@ -210,18 +283,18 @@ No models are downloaded by Clive.
 
 ### Current limits
 
-The build reads MP4/MOV, Matroska/WebM, WAV, MP3, PNG and JPEG. Video decoders
-include H.264, HEVC, VP8 and VP9. Audio decoders include AAC, MP3, Opus and
+The build reads MP4/MOV, Matroska/WebM, FLAC, WAV, MP3, PNG and JPEG. Video decoders
+include H.264, HEVC, VP8 and VP9. Audio decoders include AAC, FLAC, MP3, Opus and
 little-endian PCM (16/24-bit integer or 32-bit float). Big-endian camera
 audio is unsupported.
 
-Use up to eight sources covering a common continuous interval. Use the first
+Use up to eight sources. Use the first
 video and audio streams in each file. Use SDR and square pixels. Clive
 rejects tagged HLG, PQ, BT.2020 primaries and non-square pixels. When a YUV
 video has no matrix tag, frame extraction and rendering assume BT.709 at
 1280 pixels wide or 720 lines and above. Smaller untagged video and JPEGs
 use the decoder's BT.601 default. Inspect untagged footage visually.
-`levels`, `compare` and `sync` reject audio longer than two hours per file,
+`levels`, `align`, `compare` and `sync` reject audio longer than two hours per file,
 even for a short edit.
 Transcript requests cover up to two hours each. Projects and edit inputs
 are capped at 16 MiB including history. Branch before reaching this limit.
@@ -239,7 +312,11 @@ release-mode timings for two synthetic 1280 × 720 cameras, moving markers
 and independent 440 Hz and 880 Hz tones. The test decodes the export and
 two previews to check source offsets, seek accuracy, shot boundaries, both
 sides of the split, chroma values, tone placement, microphone lag and
-sample count. Timings are observational.
+sample count. The audio benchmark generates staggered stereo FLAC and AAC
+in MP4 plus a WAV reference with a separate tone. It checks offset evidence
+across a cut, overlapping signals, gain changes, exact samples, a preview
+across the join, a revised mix and a repeat render after undo. Timings are
+observational.
 
 See [applications](apps/), [libraries](crates/), [security](SECURITY.md)
 and [contribution rules](CONTRIBUTING.md). Clive uses [Apache-2.0](LICENSE).

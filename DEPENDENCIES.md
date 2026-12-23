@@ -35,6 +35,12 @@ are disabled. The only protocols are fd and pipe. Replace a compatible library
 in the local bundle's lib directory or select a rebuilt bundle using
 `CLIVE_BUNDLE`. Reverse engineering for debugging such changes is permitted.
 
+Audio production uses FFmpeg's native FLAC reader, parser and decoder,
+24-bit PCM encoder, WAV/RF64 muxer and audio filters. The synthetic
+benchmark also uses its native FLAC and AAC encoders and FLAC and MP4
+muxers. These features use the same pinned source and shared-library
+license. Include AAC encoding in the platform patent review.
+
 Development builds use platform development packages. The local Linux build
 used [libvpx](https://chromium.googlesource.com/webm/libvpx/) 1.17.0 for VP9,
 [Opus](https://opus-codec.org/) 1.6.1 for audio (both BSD-3-Clause, retain

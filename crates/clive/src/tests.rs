@@ -485,7 +485,7 @@ fn dialogue() -> Edit {
             "a":{"file":"a.flac","offset_samples":123456,"gain_db":0,
                 "gain_points":[{"at_sample":17,"db":-12},{"at_sample":96017,"db":-12},
                                {"at_sample":144017,"db":0}]},
-            "b":{"file":"b.mp4","offset_samples":-24001,"pad_silence":true,"gain_db":0}
+            "b":{"file":"b.mp4","offset_samples":-24001,"pad_silence":true,"gain_db":0, "gain_points":[{"at_sample":24001,"db":-1}]}
         }
     }))
     .unwrap()
