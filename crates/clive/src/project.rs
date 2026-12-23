@@ -815,7 +815,10 @@ impl Originals<'_> {
 
     pub(crate) fn open(&self, id: &str) -> Result<File> {
         let mut verified = self.verified.lock().map_err(|_| "source check failed")?;
-        let mut file = self.dir.read(&self.edit().sources[id].file)?;
+        let mut file = self
+            .dir
+            .read(&self.edit().sources[id].file)
+            .map_err(|e| format!("cannot open source {id}: {e}"))?;
         let identity = stamp(&file)?;
         if verified.get(id) != Some(&identity) {
             if self.project.current.sha256.get(id) != Some(&fingerprint(&mut file)?)

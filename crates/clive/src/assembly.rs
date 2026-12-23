@@ -105,7 +105,9 @@ fn length([from, end]: [u64; 2], limit: u64) -> Result<u64> {
 }
 
 impl Edit {
-    /// Resolve the ordered clips to output ranges including any audio overlaps.
+    /// Resolve each clip's `id`, half-open output `range` in timeline units and
+    /// corresponding 48 kHz `samples` range. Ranges include crossfade overlaps.
+    /// Return an empty list without a storyline.
     pub fn layout(&self) -> Result<Vec<Value>> {
         Ok(self.assembly()?.map_or_else(Vec::new, |a| a.layout))
     }

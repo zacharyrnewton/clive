@@ -11,6 +11,7 @@ use std::{
     io::{Read, Seek, Write},
     os::unix::net::UnixStream,
     process::{Child, Command, Stdio},
+    sync::Mutex,
     time::Instant,
 };
 
@@ -54,7 +55,12 @@ impl Decoder {
                 .take()
                 .and_then(|t| t.join().ok())
                 .unwrap_or_default();
-            return Err(format!("source ended early ({error}): {}", message.trim()).into());
+            let detail = if message.is_empty() {
+                error.to_string()
+            } else {
+                message
+            };
+            return Err(format!("source ended early: {}", detail.trim()).into());
         }
         Ok(())
     }
@@ -637,7 +643,25 @@ impl Media {
         let clock = |n| if wav { n } else { edit.samples(n) };
         let plan = edit.assembly()?;
         let inputs = project.originals(src, preview);
+        let audio_end = clock(end) + 240;
         let (audio, writer) = if let Some(ref plan) = plan {
+            for (id, source) in &edit.sources {
+                let sound = plan.audio.iter().any(|layer| {
+                    layer.at < audio_end
+                        && layer
+                            .source
+                            .map_or(source.gain_db.is_some(), |key| key == id)
+                });
+                let picture = !wav
+                    && plan.picture.iter().any(|piece| {
+                        piece.at < end
+                            && piece.at + piece.length > first
+                            && piece.source.map_or_else(|| edit.video(id), |key| key == id)
+                    });
+                if sound || picture {
+                    inputs.open(id)?;
+                }
+            }
             let (reader, writer) = UnixStream::pair()?;
             (AudioInput::Story(reader), Some((plan, writer)))
         } else {
@@ -651,14 +675,20 @@ impl Media {
             .spawn()?;
         let stderr = child.stderr.take().unwrap();
         let log = std::thread::spawn(move || std::io::read_to_string(stderr));
-        let (sent, sound, status) = std::thread::scope(|scope| {
+        let video = child.stdin.take();
+        let encoder = Mutex::new(child);
+        let stop = || {
+            let _ = encoder.lock().unwrap().kill();
+        };
+        let (sent, sound) = std::thread::scope(|scope| {
             let inputs = &inputs;
             let audio = writer.map(|(plan, pipe)| {
                 scope.spawn(move || {
-                    self.soundtrack(inputs, plan, pipe, (clock(end) + 240).min(plan.samples))
+                    self.soundtrack(inputs, plan, pipe, audio_end.min(plan.samples))
+                        .inspect_err(|_| stop())
                 })
             });
-            let sent = child.stdin.take().map_or(Ok(()), |mut pipe| -> Result<()> {
+            let sent = video.map_or(Ok(()), |mut pipe| -> Result<()> {
                 let program = [Picture {
                     source: None,
                     at: 0,
@@ -682,31 +712,30 @@ impl Media {
                 Ok(())
             });
             if sent.is_err() {
-                let _ = child.kill();
+                stop();
             }
-            let status = child.wait();
             let sound = audio.map_or(Ok(()), |thread| {
                 thread
                     .join()
                     .unwrap_or_else(|_| Err("audio worker failed".into()))
             });
-            (sent, sound, status)
+            (sent, sound)
         });
+        let status = encoder.into_inner().unwrap().wait();
         let errors = log
             .join()
             .map_err(|_| "encoder diagnostic thread failed")??;
-        if !status?.success() || sent.is_err() || sound.is_err() {
-            return Err(format!(
-                "encode failed: {} {}",
-                [sent, sound]
-                    .into_iter()
-                    .filter_map(Result::err)
-                    .map(|e| e.to_string())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                errors
-            )
-            .into());
+        let status = status?;
+        if !status.success() || sent.is_err() || sound.is_err() {
+            let failure = [sent, sound]
+                .into_iter()
+                .filter_map(Result::err)
+                .min_by_key(|e| {
+                    e.downcast_ref::<std::io::Error>()
+                        .is_some_and(|io| io.kind() == std::io::ErrorKind::BrokenPipe)
+                });
+            let cause = failure.map_or_else(|| status.to_string(), |e| e.to_string());
+            return Err(format!("encode failed: {cause} {errors}").trim_end().into());
         }
         output.rewind()?;
         let samples = self.verify_samples(output, clock(end) - clock(first))?;

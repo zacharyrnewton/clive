@@ -237,8 +237,10 @@ clive-studio media work render episode.clive wav episode.wav
   with the previous clip's end in the same units as `range`. Picture
   switches at the overlap start. Primary audio fades linearly across it.
   Leave the first clip at zero, keep incoming and outgoing fades disjoint
-  and leave each clip some visible duration before the next starts. Hard
-  cuts use short ramps of up to 5 ms. Fractional rates round absolute
+  and leave each clip some visible duration before the next starts.
+  Hard cuts fade down and back up over as much as 5 ms on each side,
+  even between adjacent ranges of the same recording. Keep continuous
+  speech in one clip when possible. Fractional rates round absolute
   boundaries. Clive trims the last sample or adds one silent
   sample when needed to fit a moved clip without accumulating drift.
 - **B-roll.** Each `b_roll` entry replaces picture alone at a clip-local
@@ -413,10 +415,10 @@ Transcript requests cover up to two hours each. Projects and edit inputs
 are capped at 16 MiB including history. Branch before reaching this limit.
 Rendering runs in the foreground and decodes all active cameras, including
 omitted footage. Previews process audio from the start to preserve compressor
-state. Each program clip starts a fresh audio decode, so many short
-excerpts late in long recordings can be slow. On recordings with
-multi-second video gaps, a seek may miss a held
-frame. For those passages preview from the beginning. There is no
+state. Each clip and connected sound decodes audio from the start of
+its program or file, so many short excerpts late in long recordings
+can be slow. On recordings with multi-second video gaps, a seek may miss
+a held frame. For those passages preview from the beginning. There is no
 persistent worker, automatic relinking, drift correction, GUI or MCP server.
 A killed process may leave an unpublished hidden temporary file.
 

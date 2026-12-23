@@ -130,7 +130,10 @@ fn moving_clips_carries_connections_on_the_rounded_output_clock() -> Result<()> 
     e.storyline.as_mut().unwrap().swap(0, 1);
     let plan = e.assembly()?.unwrap();
     assert_eq!(plan.audio[0].at, 7);
-    assert_eq!(plan.audio[1].fade_out, plan.audio[2].fade_in);
+    assert_eq!(
+        (plan.audio[1].fade_out, plan.audio[2].fade_in),
+        (3203, 3203)
+    );
     assert_eq!(plan.layout[2]["samples"], json!([25626, 265866]));
     for (path, invalid, reason) in [
         ("/1/id", json!("body"), "unique"),
@@ -150,6 +153,35 @@ fn moving_clips_carries_connections_on_the_rounded_output_clock() -> Result<()> 
         let error = bad.frames().unwrap_err();
         assert!(error.to_string().contains(reason), "{path}: {error}");
     }
+    Ok(())
+}
+
+#[test]
+fn independent_clips_route_their_own_audio() -> Result<()> {
+    let mut e: Edit = serde_json::from_value(json!({
+        "audio":{}, "sources":{"theme":{"file":"theme.wav"}},
+        "storyline":[
+            {"id":"start","source":"theme","range":[0,240000],"gain_db":0},
+            {"id":"end","source":"theme","range":[480000,720000],"gain_db":-3,"crossfade":48000}
+        ]
+    }))?;
+    assert_eq!(e.sample_count()?, 432000);
+    let rejects = |e: &Edit, reason: &str| {
+        let error = e.frames().unwrap_err();
+        assert!(error.to_string().contains(reason), "{error}");
+    };
+    e.sources.get_mut("theme").unwrap().gain_db = Some(0.);
+    rejects(&e, "set gain_db on clips");
+    e.sources.get_mut("theme").unwrap().gain_db = None;
+    e.storyline.as_mut().unwrap()[0].gain_db = None;
+    rejects(&e, "enable audio for clip start");
+    let mut program = edit();
+    program.storyline = Some(serde_json::from_value(json!([
+        {"id":"intro","range":[0,30],"gain_db":0}
+    ]))?);
+    rejects(&program, "use microphone gains");
+    program.storyline.as_mut().unwrap()[0].source = Some("title".into());
+    rejects(&program, "still title has no sound");
     Ok(())
 }
 
@@ -344,7 +376,6 @@ fn assembled_picture_switches_at_output_frames_and_preserves_dialogue() -> Resul
             .to_string()
             .contains("video for b ends")
     );
-    assert_eq!(Project::load(&dir, name)?.revision, 1);
     for (file, preset, span) in [
         ("all.webm", Preset::CpuFallback, None),
         ("part.webm", Preset::Preview, Some([10, 24])),
@@ -379,6 +410,19 @@ fn assembled_picture_switches_at_output_frames_and_preserves_dialogue() -> Resul
     let dialogue = &mix[bytes(3)..bytes(6)];
     assert!(dialogue.iter().any(|&b| b != 0));
     assert!(dialogue == &mix[bytes(16) + bytes(3)..bytes(16) + bytes(6)]);
+    let independent = serde_json::from_value(json!({
+        "size":[640,360], "rate":[30000,1001], "sources":{"cam":{"file":"a.webm"}},
+        "storyline":[{"id":"solo","source":"cam","range":[1,17],"gain_db":-6}]
+    }))?;
+    apply(independent, 1, false)?;
+    let solo = Project::load(&dir, name)?;
+    let report = dir.create("solo.webm", |out| {
+        media.render(&solo, &dir, out, Preset::Preview, None)
+    })?;
+    assert_eq!(report["samples"], 25626);
+    let wave = media.waveform(dir.read("solo.webm")?)?;
+    let peak = wave.iter().map(|s| s.abs()).fold(0., f32::max);
+    assert!((0.05..0.08).contains(&peak), "independent clip peak {peak}");
     Ok(())
 }
 
