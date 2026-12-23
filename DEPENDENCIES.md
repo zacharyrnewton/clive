@@ -16,7 +16,7 @@ Keep notices for modified Apache-licensed files and identify changes.
 | --- | --- |
 | Typed JSON project, probe results and command output | serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230, serde_json 1.0.157, itoa 1.0.19, memchr 2.8.4, zmij 1.0.23 |
 | SHA-256 original fingerprints | sha2 0.10.9, digest 0.10.7, crypto-common 0.1.7, block-buffer 0.10.4, generic-array 0.14.7, typenum 1.20.1, cpufeatures 0.2.17, cfg-if 1.0.5, version_check 0.9.5 |
-| Directory-relative file access and explicit child descriptors | nix 0.32.0 (fs), command-fds 0.3.4, libc 0.2.192, bitflags 2.13.2, cfg_aliases 0.2.2, thiserror 2.0.21, thiserror-impl 2.0.21 |
+| Directory-relative file access, descriptor limits and explicit child descriptors | nix 0.32.0 (fs, resource), command-fds 0.3.4, libc 0.2.192, bitflags 2.13.2, cfg_aliases 0.2.2, thiserror 2.0.21, thiserror-impl 2.0.21 |
 | Derive macro infrastructure | proc-macro2 1.0.107, quote 1.0.47, syn 3.0.10, unicode-ident 1.0.27 |
 
 Manual build review includes generic-array, libc, nix, proc-macro2, quote,

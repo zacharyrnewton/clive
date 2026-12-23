@@ -123,7 +123,7 @@ fn moving_clips_carries_connections_on_the_rounded_output_clock() -> Result<()> 
          "b_roll":[{"source":"b","at_frame":4,"frames":[8,18]}]}
     ]))?);
     let plan = e.assembly()?.unwrap();
-    assert_eq!(plan.layout[2]["range"], json!([16, 166]));
+    assert_eq!(e.layout()?[2]["range"], json!([16, 166]));
     assert_eq!(plan.samples, 265866);
     assert_eq!(plan.audio[1].at, 11218);
     assert_eq!(plan.picture[3].at, 20);
@@ -134,7 +134,7 @@ fn moving_clips_carries_connections_on_the_rounded_output_clock() -> Result<()> 
         (plan.audio[1].fade_out, plan.audio[2].fade_in),
         (3203, 3203)
     );
-    assert_eq!(plan.layout[2]["samples"], json!([25626, 265866]));
+    assert_eq!(e.layout()?[2]["samples"], json!([25626, 265866]));
     for (path, invalid, reason) in [
         ("/1/id", json!("body"), "unique"),
         ("/1/range/1", json!(151), "range"),
@@ -355,6 +355,11 @@ fn assembled_picture_switches_at_output_frames_and_preserves_dialogue() -> Resul
     let name = "show.clive";
     let mut e = edit();
     e.fade_ms = 0;
+    e.shots.push(serde_json::from_value(
+        json!({"at_ms":4104,"angle":"b","right":"a"}),
+    )?);
+    e.shots
+        .push(serde_json::from_value(json!({"at_ms":4204,"angle":"b"}))?);
     e.storyline = Some(serde_json::from_value(json!([
         {"id":"tease","range":[58,69]},
         {"id":"card","source":"title","range":[0,5]},
@@ -392,7 +397,8 @@ fn assembled_picture_switches_at_output_frames_and_preserves_dialogue() -> Resul
         for (i, f) in frames.iter().enumerate() {
             let at = first + i as u64;
             let expected = match at {
-                0..=1 | 16..=17 | 19..=21 => (true, true),
+                0..=1 | 8..=10 | 16..=17 | 19..=21 | 24..=26 => (true, true),
+                5..=7 | 22..=23 => (true, false),
                 11..16 => (false, false),
                 _ => (false, true),
             };
@@ -423,6 +429,66 @@ fn assembled_picture_switches_at_output_frames_and_preserves_dialogue() -> Resul
     let wave = media.waveform(dir.read("solo.webm")?)?;
     let peak = wave.iter().map(|s| s.abs()).fold(0., f32::max);
     assert!((0.05..0.08).contains(&peak), "independent clip peak {peak}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires scripts/build-media"]
+fn render_checks_only_the_angles_and_sounds_in_the_requested_window() -> Result<()> {
+    let media = Media::bundled()?;
+    let temp = Scratch::new();
+    let dir = Directory::open(&temp.0)?;
+    dir.create("main.webm", |out| media.fixture(out, 50, 440, "bt709", 1))?;
+    let mut e: Edit = serde_json::from_value(json!({
+        "size":[640,360],"rate":[30,1],"end_ms":2400,
+        "sources":{"main":{"file":"main.webm","gain_db":0}}
+    }))?;
+    for i in 0..12 {
+        let id = format!("cam{i}");
+        fs::copy(temp.0.join("main.webm"), temp.0.join(&id))?;
+        e.sources
+            .insert(id.clone(), serde_json::from_value(json!({"file":id}))?);
+        e.shots.push(serde_json::from_value(json!({
+            "at_ms":i*200,"angle":id,"right":(i==11).then_some("main")
+        }))?);
+    }
+    let name = "angles.clive";
+    media.change(&dir, &dir, name, 0, Change::Apply(e), false)?;
+    let program = Project::load(&dir, name)?;
+    let mut assembled = program.edit().clone();
+    let mut clips = Vec::new();
+    for i in 0..500 {
+        clips.push(serde_json::from_value(json!({
+            "id":i.to_string(),"source":"cam0","range":[0,1],"gain_db":-3
+        }))?);
+    }
+    clips.push(serde_json::from_value(json!({
+        "id":"end","range":[0,72],"b_roll":[{"source":"cam2","at_frame":60,"frames":[0,6]}]
+    }))?);
+    assembled.storyline = Some(clips);
+    media.change(&dir, &dir, name, 1, Change::Apply(assembled), false)?;
+    let story = Project::load(&dir, name)?;
+    for i in 0..11 {
+        if i != 2 {
+            fs::remove_file(temp.0.join(format!("cam{i}")))?;
+        }
+    }
+    let preview = |p, file, bounds| {
+        dir.create(file, |out| {
+            media.render(p, &dir, out, Preset::Preview, Some(bounds))
+        })
+    };
+    let solo = preview(&program, "solo.webm", [12, 18])?;
+    assert_eq!(solo["sources_used"], 2);
+    assert_eq!(solo["peak_picture_inputs"], 1);
+    let end = preview(&story, "split.webm", [560, 572])?;
+    assert_eq!(end["frames"], 12);
+    assert_eq!(end["sources_used"], 3);
+    assert_eq!(end["peak_picture_inputs"], 2);
+    assert_eq!(end["peak_audio_inputs"], 1);
+    let error = preview(&story, "missing.webm", [559, 572]).unwrap_err();
+    assert!(error.to_string().contains("cam9"), "{error}");
+    assert!(!dir.exists("missing.webm")?);
     Ok(())
 }
 
@@ -878,6 +944,39 @@ fn audio_master_from_staggered_originals() -> Result<()> {
             "{sync}"
         );
     }
+    let mut layered = Project::load(&dir, name)?.edit().clone();
+    layered.fade_ms = 400;
+    layered.master_db = 18.;
+    let clips = layered.storyline.as_mut().unwrap();
+    let sound = clips[0].sounds[0].clone();
+    clips[0].sounds = vec![sound; 9];
+    save(layered.clone(), 4)?;
+    let project = Project::load(&dir, name)?;
+    let peak = dir.create("layered.wav", |out| {
+        media.render(&project, &dir, out, Preset::Wav, None)
+    })?;
+    assert_eq!(peak["peak_audio_inputs"], 13);
+    let master = run(media
+        .decode(dir.read("layered.wav")?, 0)
+        .args(["-f", "f32le", "pipe:1"]))?;
+    assert!(render("late.wav", Some([71234, 171111]))? == master[71234 * 4..171111 * 4]);
+    let limit = media.doctor()?["audio_input_limit"].as_u64().unwrap() as usize;
+    let sounds = &mut layered.storyline.as_mut().unwrap()[0].sounds;
+    let mut extra = sounds[0].clone();
+    extra.gain_points.clear();
+    sounds.resize(limit, extra);
+    save(layered, 5)?;
+    let error = render("excess.wav", None).unwrap_err();
+    assert!(
+        error.to_string().contains(&format!(
+            "{} simultaneous audio inputs at sample 52000",
+            limit + 4
+        )),
+        "{error}"
+    );
+    assert!(!dir.exists("excess.wav")?);
+    fs::remove_file(temp.0.join("ref.wav"))?;
+    assert!(render("after.wav", Some([150000, 172000]))? == master[150000 * 4..]);
     Ok(())
 }
 

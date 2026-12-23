@@ -6,7 +6,8 @@ use crate::{
 use command_fds::{CommandFdExt, FdMapping};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, BinaryHeap},
     fs::File,
     io::{Read, Seek, Write},
     os::unix::net::UnixStream,
@@ -108,12 +109,138 @@ impl Camera {
 
 enum AudioInput {
     Dialogue(BTreeMap<String, File>),
-    Story(UnixStream),
+    Story { stream: UnixStream, start: u64 },
 }
 
+#[derive(Clone, Copy)]
 struct Range {
     first: u64,
     end: u64,
+}
+
+struct View<'a> {
+    left: &'a str,
+    right: Option<&'a str>,
+    program: bool,
+    range: Range,
+}
+
+fn views<'a>(
+    edit: &'a Edit,
+    pieces: &'a [Picture<'a>],
+    output: Range,
+) -> impl Iterator<Item = View<'a>> + Clone {
+    pieces
+        .iter()
+        .filter_map(move |piece| {
+            let start = output.first.max(piece.at);
+            let end = output.end.min(piece.at + piece.length);
+            (start < end).then(|| (piece.source, piece.from + (start - piece.at), end - start))
+        })
+        .flat_map(move |(source, mut first, mut remaining)| {
+            let mut spans = source.is_none().then(|| edit.spans()).into_iter().flatten();
+            let mut span = [0, 0];
+            std::iter::from_fn(move || {
+                if remaining == 0 {
+                    return None;
+                }
+                if let Some(left) = source {
+                    let end = first + remaining;
+                    remaining = 0;
+                    return Some(View {
+                        left,
+                        right: None,
+                        program: false,
+                        range: Range { first, end },
+                    });
+                }
+                while first >= span[1] {
+                    first -= span[1];
+                    span = spans.next()?;
+                    first += span[0];
+                }
+                let next = edit
+                    .shots
+                    .partition_point(|shot| edit.frame(shot.at_ms) <= first);
+                let shot = &edit.shots[next - 1];
+                let mut end = (first + remaining).min(span[1]);
+                if let Some(change) = edit.shots.get(next) {
+                    end = end.min(edit.frame(change.at_ms));
+                }
+                let range = Range { first, end };
+                remaining -= end - first;
+                first = end;
+                Some(View {
+                    left: &shot.angle,
+                    right: shot.right.as_deref(),
+                    program: true,
+                    range,
+                })
+            })
+        })
+}
+
+pub(crate) fn audio_input_limit() -> Result<usize> {
+    use nix::sys::resource::{Resource, getrlimit};
+    const RESERVED_FDS: u64 = 24;
+    const FDS_PER_INPUT: u64 = 3;
+    const MIN_CPU_BUDGET: usize = 24;
+    let (files, _) = getrlimit(Resource::RLIMIT_NOFILE)?;
+    let descriptors = (files.saturating_sub(RESERVED_FDS) / FDS_PER_INPUT) as usize;
+    let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+    Ok(descriptors.min((2 * cpus).max(MIN_CPU_BUDGET)))
+}
+
+fn layers<'a>(plan: &'a Assembly, range: Range) -> impl Iterator<Item = &'a Layer<'a>> {
+    plan.audio
+        .iter()
+        .take_while(move |l| l.at < range.end)
+        .filter(move |l| l.at + l.length > range.first)
+}
+
+fn audio_inputs<'a>(
+    plan: Option<&'a Assembly<'a>>,
+    microphones: &[&'a str],
+    range: Range,
+    limit: usize,
+) -> Result<(usize, BTreeSet<&'a str>)> {
+    let mut required = BTreeSet::new();
+    let mut program = plan.is_none();
+    let mut peak = if program { microphones.len() } else { 0 };
+    let mut at = 0;
+    if let Some(plan) = plan {
+        let mut active = BinaryHeap::new();
+        let mut count = 0;
+        for layer in layers(plan, range) {
+            while let Some(&Reverse((stop, weight))) = active.peek() {
+                if stop > layer.at {
+                    break;
+                }
+                active.pop();
+                count -= weight;
+            }
+            let weight = if let Some(id) = layer.source {
+                required.insert(id);
+                1
+            } else {
+                program = true;
+                microphones.len()
+            };
+            active.push(Reverse((layer.at + layer.length, weight)));
+            count += weight;
+            if count > peak {
+                peak = count;
+                at = layer.at.max(range.first);
+            }
+        }
+    }
+    if peak > limit {
+        return Err(format!("mix needs {peak} simultaneous audio inputs at sample {at}, this machine allows {limit}. Reduce overlapping sounds or microphones, or raise the open file limit").into());
+    }
+    if program {
+        required.extend(microphones);
+    }
+    Ok((peak, required))
 }
 
 pub(crate) fn camera_seek(first: u64, [n, d]: [u64; 2]) -> (u64, u64) {
@@ -181,14 +308,14 @@ fn splice(edit: &Edit, filters: &mut String) {
 impl Media {
     fn camera(
         &self,
-        mut file: File,
+        file: File,
+        matrix: &str,
         id: &str,
         edit: &Edit,
         origin_ms: u64,
         range: &Range,
     ) -> Result<Camera> {
         let source = &edit.sources[id];
-        let matrix = self.input_matrix(&mut file, Some(id))?;
         let [w, h] = edit.size;
         let [n, d] = edit.rate;
         let center = source.center_pct.unwrap_or(50);
@@ -311,6 +438,7 @@ impl Media {
         audio: AudioInput,
         range: &Range,
         preset: Preset,
+        total: u64,
     ) -> Result<Command> {
         let [w, h] = edit.size;
         let [n, d] = edit.rate;
@@ -341,12 +469,14 @@ impl Media {
         } else {
             (edit.samples(range.first), edit.samples(range.end))
         };
-        let total = edit.sample_count()?;
+
+        let mut origin = 0;
         let mut filters = match audio {
             AudioInput::Dialogue(files) => {
                 Self::dialogue(&mut cmd, edit, files, usize::from(!wav))?
             }
-            AudioInput::Story(stream) => {
+            AudioInput::Story { stream, start } => {
+                origin = start;
                 cmd.fd_mappings(vec![FdMapping {
                     parent_fd: stream.into(),
                     child_fd: 3,
@@ -364,13 +494,18 @@ impl Media {
         }
         let fade = edit.fade_ms * 48;
         if fade > 0 {
+            if origin > 0 {
+                filters.push_str(&format!(",asetpts=PTS+{origin}"));
+            }
             filters.push_str(&format!(
                 ",afade=t=in:ss=0:ns={fade},afade=t=out:ss={}:ns={fade}",
                 total.saturating_sub(fade)
             ));
         }
         filters.push_str(&format!(
-            ",atrim=start_sample={first}:end_sample={end},asetpts=PTS-STARTPTS[mix]"
+            ",atrim=start_sample={}:end_sample={},asetpts=PTS-STARTPTS[mix]",
+            first - origin,
+            end - origin
         ));
         let (speed, quality) = match preset {
             Preset::Wav => {
@@ -449,7 +584,7 @@ impl Media {
         Ok(cmd)
     }
 
-    fn layer(&self, inputs: &Originals, layer: &Layer) -> Result<Decoder> {
+    fn layer(&self, inputs: &Originals, layer: &Layer, skip: u64) -> Result<Decoder> {
         let mut cmd = self.encode_command();
         let mut filters = if let Some(id) = layer.source {
             cmd.stdin(inputs.open(id)?).args([
@@ -490,6 +625,9 @@ impl Media {
                 layer.fade_out
             ));
         }
+        if skip > 0 {
+            filters.push_str(&format!(",atrim=start_sample={skip}"));
+        }
         filters.push_str("[clip]");
         Decoder::start(cmd.args([
             "-filter_complex",
@@ -507,15 +645,16 @@ impl Media {
         inputs: &Originals,
         plan: &Assembly,
         mut pipe: UnixStream,
-        end: u64,
+        range: Range,
     ) -> Result<()> {
-        let mut upcoming = plan.audio.iter().peekable();
+        let mut upcoming = layers(plan, range).peekable();
         let mut active = Vec::new();
-        let mut pos = 0;
+        let mut pos = range.first;
+        let end = range.end;
         let mut bytes = [0; 4096 * 4];
         while pos < end {
-            while let Some(layer) = upcoming.next_if(|l| l.at == pos) {
-                active.push((layer, self.layer(inputs, layer)?));
+            while let Some(layer) = upcoming.next_if(|l| l.at <= pos) {
+                active.push((layer, self.layer(inputs, layer, pos - layer.at)?));
             }
             let mut stop = end.min(pos + 4096);
             if let Some(next) = upcoming.peek() {
@@ -545,76 +684,73 @@ impl Media {
         Ok(())
     }
 
-    fn pictures(&self, inputs: &Originals, piece: &Picture, pipe: &mut impl Write) -> Result<()> {
+    fn pictures<'a>(
+        &self,
+        inputs: &Originals,
+        mut views: impl Iterator<Item = View<'a>> + Clone,
+        mut pipe: impl Write,
+    ) -> Result<()> {
         let edit = inputs.edit();
-        let range = Range {
-            first: piece.from,
-            end: piece.from + piece.length,
-        };
-        if let Some(id) = piece.source {
-            let mut camera = self.camera(inputs.open(id)?, id, edit, 0, &range)?;
-            for _ in 0..piece.length {
-                camera.read()?;
-                pipe.write_all(&camera.pixels)?;
-            }
-            return Ok(());
-        }
-        let mut frames = edit
-            .spans()
-            .into_iter()
-            .flat_map(|[a, b]| a..b)
-            .skip(range.first as usize)
-            .take(piece.length as usize)
-            .peekable();
-        let decode = Range {
-            first: *frames.peek().ok_or("empty program range")?,
-            end: frames.clone().last().unwrap() + 1,
-        };
-        let mut cameras = BTreeMap::new();
-        for (id, s) in &edit.sources {
-            if edit.video(id) {
-                let origin = edit
-                    .start_ms
-                    .checked_add_signed(s.offset_ms)
-                    .ok_or("invalid camera offset")?;
-                let camera = self.camera(inputs.open(id)?, id, edit, origin, &decode)?;
-                cameras.insert(id, camera);
-            }
-        }
         let [w, h] = edit.size;
-        let mut pair = vec![0; (w * h * 3 / 2) as usize];
-        let mut shot = 0;
-        let mut next = decode.first;
-        for frame in frames {
-            while next <= frame {
-                for (id, camera) in &mut cameras {
+        let mut pair = Vec::new();
+        let mut matrices = BTreeMap::new();
+        let mut cameras = BTreeMap::new();
+        while let Some(view) = views.next() {
+            for id in std::iter::once(view.left).chain(view.right) {
+                if cameras.contains_key(id) {
+                    continue;
+                }
+                let mut file = inputs.open(id)?;
+                let matrix = match matrices.entry(id) {
+                    std::collections::btree_map::Entry::Occupied(e) => *e.get(),
+                    std::collections::btree_map::Entry::Vacant(e) => {
+                        *e.insert(self.input_matrix(&mut file, Some(id))?)
+                    }
+                };
+                let origin = if view.program {
+                    edit.start_ms
+                        .checked_add_signed(edit.sources[id].offset_ms)
+                        .ok_or("invalid camera offset")?
+                } else {
+                    0
+                };
+                let mut run = view.range;
+                for next in views.clone() {
+                    if next.program != view.program
+                        || next.range.first != run.end
+                        || (next.left != id && next.right != Some(id))
+                    {
+                        break;
+                    }
+                    run.end = next.range.end;
+                }
+                let camera = self.camera(file, matrix, id, edit, origin, &run)?;
+                cameras.insert(id, (run.end, camera));
+            }
+            for _ in view.range.first..view.range.end {
+                for (id, (_, camera)) in &mut cameras {
                     camera.read().map_err(|e| format!("{id}: {e}"))?;
                 }
-                next += 1;
+                let left = &cameras[view.left].1;
+                if let Some(right) = view.right {
+                    pair.resize((w * h * 3 / 2) as usize, 0);
+                    left.half(&mut pair, edit.size, false);
+                    cameras[right].1.half(&mut pair, edit.size, true);
+                    pipe.write_all(&pair)?;
+                } else {
+                    pipe.write_all(&left.pixels)?;
+                }
             }
-            while edit
-                .shots
-                .get(shot + 1)
-                .is_some_and(|s| edit.frame(s.at_ms) <= frame)
-            {
-                shot += 1;
-            }
-            let choice = &edit.shots[shot];
-            let left = &cameras[&choice.angle];
-            if let Some(right) = &choice.right {
-                left.half(&mut pair, edit.size, false);
-                cameras[right].half(&mut pair, edit.size, true);
-                pipe.write_all(&pair)?;
-            } else {
-                pipe.write_all(&left.pixels)?;
-            }
+            cameras.retain(|_, (end, _)| *end > view.range.end);
         }
         Ok(())
     }
 
     /// Render a complete project or a half-open range on the assembled output.
     /// WAV ranges use 48 kHz samples. Both WebM presets use picture frames.
-    /// Supply a fresh, seekable read/write file from [Directory::create].
+    /// Check original files and peak concurrent audio inputs for the requested range,
+    /// including limiter preroll and lookahead. Report distinct source keys and peak
+    /// picture and audio inputs. Supply a fresh, seekable file from [Directory::create].
     pub fn render(
         &self,
         project: &Project,
@@ -631,44 +767,66 @@ impl Media {
         if edit.audio.is_some() && !wav {
             return Err("choose wav for an audio-only edit".into());
         }
-        let total = if wav {
-            edit.sample_count()?
-        } else {
-            edit.frames()?
+        let plan = edit.assembly()?;
+        let (frames, samples) = match &plan {
+            Some(p) => (p.frames, p.samples),
+            None => edit.base_duration()?,
         };
+        let total = if wav { samples } else { frames };
         let [first, end] = span.unwrap_or([0, total]);
         if first >= end || end > total {
             return Err("invalid output range".into());
         }
         let clock = |n| if wav { n } else { edit.samples(n) };
-        let plan = edit.assembly()?;
         let inputs = project.originals(src, preview);
-        let audio_end = clock(end) + 240;
+        let range = Range { first, end };
+        const LIMITER_PREROLL: u64 = 48_000;
+        const LIMITER_LOOKAHEAD: u64 = 240;
+        let mix = Range {
+            first: clock(first).saturating_sub(LIMITER_PREROLL),
+            end: (clock(end) + LIMITER_LOOKAHEAD).min(samples),
+        };
+        let (peak_audio, mut required) = audio_inputs(
+            plan.as_ref(),
+            &inputs.microphones,
+            mix,
+            audio_input_limit()?,
+        )?;
+        let program = [Picture {
+            source: None,
+            at: 0,
+            from: 0,
+            length: frames,
+        }];
+        let pieces = if wav {
+            &[][..]
+        } else {
+            plan.as_ref().map_or(program.as_slice(), |p| &p.picture)
+        };
+        let views = views(edit, pieces, range);
+        let mut peak_picture = 0;
+        for view in views.clone() {
+            required.insert(view.left);
+            required.extend(view.right);
+            peak_picture = peak_picture.max(1 + usize::from(view.right.is_some()));
+        }
+        for &id in &required {
+            inputs.open(id)?;
+        }
         let (audio, writer) = if let Some(ref plan) = plan {
-            for (id, source) in &edit.sources {
-                let sound = plan.audio.iter().any(|layer| {
-                    layer.at < audio_end
-                        && layer
-                            .source
-                            .map_or(source.gain_db.is_some(), |key| key == id)
-                });
-                let picture = !wav
-                    && plan.picture.iter().any(|piece| {
-                        piece.at < end
-                            && piece.at + piece.length > first
-                            && piece.source.map_or_else(|| edit.video(id), |key| key == id)
-                    });
-                if sound || picture {
-                    inputs.open(id)?;
-                }
-            }
             let (reader, writer) = UnixStream::pair()?;
-            (AudioInput::Story(reader), Some((plan, writer)))
+            (
+                AudioInput::Story {
+                    stream: reader,
+                    start: mix.first,
+                },
+                Some((plan, writer)),
+            )
         } else {
             (AudioInput::Dialogue(inputs.microphones()?), None)
         };
         let mut child = self
-            .encoder(edit, audio, &Range { first, end }, preset)?
+            .encoder(edit, audio, &range, preset, samples)?
             .stdin(if wav { Stdio::null() } else { Stdio::piped() })
             .stdout(output.try_clone()?)
             .stderr(Stdio::piped())
@@ -684,33 +842,11 @@ impl Media {
             let inputs = &inputs;
             let audio = writer.map(|(plan, pipe)| {
                 scope.spawn(move || {
-                    self.soundtrack(inputs, plan, pipe, audio_end.min(plan.samples))
+                    self.soundtrack(inputs, plan, pipe, mix)
                         .inspect_err(|_| stop())
                 })
             });
-            let sent = video.map_or(Ok(()), |mut pipe| -> Result<()> {
-                let program = [Picture {
-                    source: None,
-                    at: 0,
-                    from: 0,
-                    length: total,
-                }];
-                let pieces = plan.as_ref().map_or(program.as_slice(), |p| &p.picture);
-                for p in pieces {
-                    let a = first.max(p.at);
-                    let b = end.min(p.at + p.length);
-                    if a < b {
-                        let piece = Picture {
-                            source: p.source,
-                            at: a,
-                            from: p.from + (a - p.at),
-                            length: b - a,
-                        };
-                        self.pictures(inputs, &piece, &mut pipe)?;
-                    }
-                }
-                Ok(())
-            });
+            let sent = video.map_or(Ok(()), |pipe| self.pictures(inputs, views, pipe));
             if sent.is_err() {
                 stop();
             }
@@ -739,7 +875,10 @@ impl Media {
         }
         output.rewind()?;
         let samples = self.verify_samples(output, clock(end) - clock(first))?;
-        let mut report = json!({"revision":project.revision, "samples":samples,"elapsed_ms":timer.elapsed().as_millis()});
+        let mut report = json!({
+            "revision":project.revision, "samples":samples,"elapsed_ms":timer.elapsed().as_millis(),
+            "sources_used":required.len(), "peak_audio_inputs":peak_audio, "peak_picture_inputs":peak_picture
+        });
         if !wav {
             report["frames"] = json!(end - first);
         }
@@ -760,11 +899,9 @@ impl Media {
 
 impl Originals<'_> {
     fn microphones(&self) -> Result<BTreeMap<String, File>> {
-        self.edit()
-            .sources
+        self.microphones
             .iter()
-            .filter(|(_, s)| s.gain_db.is_some())
-            .map(|(key, _)| Ok((key.clone(), self.open(key)?)))
+            .map(|&key| Ok((key.to_owned(), self.open(key)?)))
             .collect()
     }
 }

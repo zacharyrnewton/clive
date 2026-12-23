@@ -337,13 +337,11 @@ impl Edit {
         if self.storyline.is_none() && self.fade_ms > samples / 96 {
             return Err("fades overlap after cuts".into());
         }
-        if self.sources.is_empty()
-            || self.sources.len() > 8
-            || (samples > 0 && !self.sources.values().any(|s| s.gain_db.is_some()))
-        {
-            return Err(
-                "use up to eight sources and enable at least one microphone with gain_db".into(),
-            );
+        if self.sources.is_empty() {
+            return Err("include at least one source".into());
+        }
+        if samples > 0 && !self.sources.values().any(|s| s.gain_db.is_some()) {
+            return Err("enable at least one microphone with gain_db for the program".into());
         }
         let mut points = 0;
         let end = self.start_sample() + self.uncut_samples();
@@ -366,14 +364,8 @@ impl Edit {
                 )
                 .into());
             }
-            if self.audio.is_some()
-                && (s.still
-                    || s.center_pct.is_some()
-                    || (s.gain_db.is_none() && self.storyline.is_none()))
-            {
-                return Err(
-                    format!("audio source {id} needs gain_db and no picture settings").into(),
-                );
+            if self.audio.is_some() && (s.still || s.center_pct.is_some()) {
+                return Err(format!("remove picture settings from audio source {id}").into());
             }
             if samples == 0 && s.gain_db.is_some() {
                 return Err(format!(
@@ -422,8 +414,8 @@ impl Edit {
             return Err("invalid source range or fade".into());
         }
         let frames = self.frame(self.end_ms);
-        if self.shots.first().map(|s| s.at_ms) != Some(self.start_ms) || self.shots.len() > 10_000 {
-            return Err("first shot must start at start_ms, maximum 10000 shots".into());
+        if self.shots.first().map(|s| s.at_ms) != Some(self.start_ms) {
+            return Err("first shot must start at start_ms".into());
         }
         let mut ids = BTreeSet::new();
         let mut next = 0;
@@ -513,12 +505,6 @@ impl Edit {
             })
             .collect()
     }
-
-    pub(crate) fn video(&self, id: &str) -> bool {
-        self.shots
-            .iter()
-            .any(|s| s.angle == id || s.right.as_deref() == Some(id))
-    }
 }
 
 fn fingerprint(file: &mut File) -> Result<String> {
@@ -570,15 +556,24 @@ impl Snapshot {
         let plan = self.edit.assembly()?;
         let codecs = media.decodable()?;
         let length = self.edit.uncut_samples() as f64 / 48000.;
+        let previous_files: BTreeMap<_, _> = previous
+            .edit
+            .sources
+            .iter()
+            .map(|(key, source)| (&source.file, key))
+            .collect();
+        let angles: BTreeSet<_> = self
+            .edit
+            .shots
+            .iter()
+            .flat_map(|shot| std::iter::once(&shot.angle).chain(&shot.right))
+            .collect();
         for (id, s) in &self.edit.sources {
-            let mut file = dir.read(&s.file)?;
+            let mut file = dir
+                .read(&s.file)
+                .map_err(|e| format!("cannot open source {id}: {e}"))?;
             let identity = stamp(&file)?;
-            let prior = previous
-                .edit
-                .sources
-                .iter()
-                .find(|(_, v)| v.file == s.file)
-                .map(|(k, _)| k);
+            let prior = previous_files.get(&s.file).copied();
             let hash = match prior.and_then(|k| previous.cached(k, &identity)) {
                 Some(saved) => saved.clone(),
                 None => fingerprint(&mut file)?,
@@ -591,6 +586,21 @@ impl Snapshot {
                 return Err(format!("media changed for {id}, restore the original").into());
             }
             self.stamps.insert(id.clone(), identity);
+            self.sha256.insert(id.clone(), hash);
+            let coverage = |kind| {
+                plan.as_ref()
+                    .and_then(|p| p.coverage.get(&(id.as_str(), kind)))
+            };
+            let streams_needed = [
+                ("audio", s.gain_db.is_some(), coverage("audio")),
+                ("video", angles.contains(id), coverage("video")),
+            ];
+            if !streams_needed
+                .iter()
+                .any(|(_, used, range)| *used || range.is_some())
+            {
+                continue;
+            }
             let meta = media.probe(file)?;
             let streams = meta["streams"].as_array().ok_or("no streams")?;
             let seconds = |v: &Value| v.as_str()?.parse::<f64>().ok();
@@ -601,13 +611,7 @@ impl Snapshot {
             } else {
                 (start + length).max((self.edit.end_ms as i64 + s.offset_ms) as f64 / 1000.)
             };
-            for (kind, used) in [
-                ("audio", s.gain_db.is_some()),
-                ("video", self.edit.video(id)),
-            ] {
-                let range = plan
-                    .as_ref()
-                    .and_then(|p| p.coverage.get(&(id.as_str(), kind)));
+            for (kind, used, range) in streams_needed {
                 if !used && range.is_none() {
                     continue;
                 }
@@ -663,7 +667,6 @@ impl Snapshot {
                     }
                 }
             }
-            self.sha256.insert(id.clone(), hash);
         }
         Ok(())
     }
@@ -793,6 +796,12 @@ impl Project {
         Originals {
             project: self,
             dir,
+            microphones: self
+                .edit()
+                .sources
+                .iter()
+                .filter_map(|(id, source)| source.gain_db.map(|_| id.as_str()))
+                .collect(),
             verified: Mutex::new(if preview {
                 self.current.stamps.clone()
             } else {
@@ -805,6 +814,7 @@ impl Project {
 pub(crate) struct Originals<'a> {
     project: &'a Project,
     dir: &'a Directory,
+    pub(crate) microphones: Vec<&'a str>,
     verified: Mutex<BTreeMap<String, FileStamp>>,
 }
 

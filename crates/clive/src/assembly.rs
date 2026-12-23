@@ -74,7 +74,7 @@ pub(crate) struct Assembly<'a> {
     pub samples: u64,
     pub picture: Vec<Picture<'a>>,
     pub audio: Vec<Layer<'a>>,
-    pub layout: Vec<Value>,
+    ranges: Vec<[u64; 2]>,
     pub coverage: BTreeMap<(&'a str, &'static str), [u64; 2]>,
 }
 
@@ -109,7 +109,23 @@ impl Edit {
     /// corresponding 48 kHz `samples` range. Ranges include crossfade overlaps.
     /// Return an empty list without a storyline.
     pub fn layout(&self) -> Result<Vec<Value>> {
-        Ok(self.assembly()?.map_or_else(Vec::new, |a| a.layout))
+        let Some(plan) = self.assembly()? else {
+            return Ok(Vec::new());
+        };
+        Ok(self
+            .storyline
+            .iter()
+            .flatten()
+            .zip(plan.ranges)
+            .map(|(clip, range)| {
+                let samples = if self.audio.is_some() {
+                    range
+                } else {
+                    range.map(|frame| self.samples(frame))
+                };
+                json!({"id":clip.id,"range":range,"samples":samples})
+            })
+            .collect())
     }
 
     pub(crate) fn assembly(&self) -> Result<Option<Assembly<'_>>> {
@@ -133,22 +149,11 @@ impl Edit {
         let mut plan = Assembly::default();
         let mut ids = BTreeSet::new();
         let mut cursor = 0;
-        let mut points = self
-            .sources
-            .values()
-            .map(|s| s.gain_points.len())
-            .sum::<usize>();
-        let mut count = clips.len();
-        for clip in clips {
-            count += clip.sounds.len() + clip.b_roll.len();
-            if count > 256 || clip.id.trim().is_empty() || !ids.insert(&clip.id) {
-                return Err(
-                    "use unique nonempty clip IDs and up to 256 clips including connections".into(),
-                );
-            }
-        }
         for (i, clip) in clips.iter().enumerate() {
             let id = &clip.id;
+            if id.trim().is_empty() || !ids.insert(id) {
+                return Err("use unique nonempty clip IDs".into());
+            }
             let raw = clip.source.as_deref();
             let len = length(clip.range, if raw.is_none() { program } else { limit })?;
             let overlap = clips.get(i + 1).map_or(0, |c| c.crossfade);
@@ -163,8 +168,7 @@ impl Edit {
             let start = clock(cursor);
             let stop = clock(end);
             let from = clip.range[0];
-            plan.layout
-                .push(json!({"id":id,"range":[cursor,end],"samples":[start,stop]}));
+            plan.ranges.push([cursor, end]);
             if let Some(key) = raw {
                 let s = source(key)?;
                 if video {
@@ -244,7 +248,12 @@ impl Edit {
                         format!("check sound source, anchor, gain and fades on clip {id}").into(),
                     );
                 }
-                points += s.gain_points.len();
+                if s.gain_points.len() > 512 {
+                    return Err(format!(
+                        "use at most 512 gain points per connected sound on clip {id}"
+                    )
+                    .into());
+                }
                 crate::project::check_points(&s.gain_points, Some(s.gain_db), 0, n, id)?;
                 plan.require(&s.source, "audio", s.samples);
                 plan.audio.push(Layer {
@@ -263,22 +272,12 @@ impl Edit {
         }
         plan.frames = if video { cursor } else { 0 };
         plan.samples = clock(cursor);
-        if plan.audio.is_empty() || points > 512 || self.fade_ms > plan.samples / 96 {
-            return Err("storyline requires audio, at most 512 gain points and non-overlapping master fades".into());
+        if plan.audio.is_empty() || self.fade_ms > plan.samples / 96 {
+            return Err("storyline requires audio and non-overlapping master fades".into());
         }
         plan.audio.sort_by_key(|l| l.at);
-        for (i, layer) in plan.audio.iter().enumerate() {
-            if layer.at + layer.length > plan.samples {
-                return Err("connected sound runs past the end of the storyline".into());
-            }
-            if plan.audio[..i]
-                .iter()
-                .filter(|l| l.at + l.length > layer.at)
-                .count()
-                >= 8
-            {
-                return Err("mix at most eight simultaneous audio clips".into());
-            }
+        if plan.audio.iter().any(|l| l.at + l.length > plan.samples) {
+            return Err("connected sound runs past the end of the storyline".into());
         }
         Ok(Some(plan))
     }

@@ -286,7 +286,7 @@ impl Media {
     }
 
     /// Verify the bundle and report input formats, audio and video codecs,
-    /// export presets, encoders and local speech file availability.
+    /// export presets, encoders, the simultaneous audio input budget and local speech file availability.
     pub fn doctor(&self) -> Result<Value> {
         let input_codecs = self.decodable()?;
         for codec in "flac pcm_s24be alac vorbis prores dnxhd av1".split_whitespace() {
@@ -337,6 +337,7 @@ impl Media {
             });
         Ok(json!({
             "ffmpeg":"8.1.4", "input_codecs":input_codecs, "input_formats":input_formats,
+            "audio_input_limit":render::audio_input_limit()?,
             "presets":["preview","cpu-fallback","wav"],
             "encoders":["libvpx-vp9","libopus","pcm_s24le"], "speech_files":speech
         }))
