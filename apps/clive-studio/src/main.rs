@@ -1,0 +1,168 @@
+use clive::{Change, Directory, Edit, Media, Preset, Project, Result};
+use serde_json::{Value, json};
+use std::{
+    env,
+    io::{self, IsTerminal, Write},
+    path::Path,
+    process::ExitCode,
+};
+
+const USAGE: &str = "clive-studio MEDIA_DIR WORK_DIR <command>
+  doctor
+  apply PROJECT REVISION [EDIT.json|-] [--dry-run]
+  undo|redo PROJECT REVISION [--dry-run]
+  upgrade PROJECT REVISION
+  show PROJECT [--edit]
+  render PROJECT preview|cpu-fallback OUT.webm [FIRST_FRAME END_FRAME]
+  probe FILE
+  levels FILE THRESHOLD_DB JOIN_MS
+  compare REFERENCE FILE RADIUS_MS [CENTER_MS]
+  sync PROJECT EXPORT.webm
+  check FILE
+  frame FILE TIME_MS WIDTH OUT.png
+  transcribe FILE TIME_MS LENGTH_MS OUT.srt
+
+Use a .clive project filename. Pipe one edit, pass - for interactive stdin or supply EDIT.json.
+Read revision and edit together with show PROJECT. Add --edit for just the JSON accepted by apply.
+Omit id for new shots. Keep assigned IDs when editing. Labels are optional and may repeat.";
+
+fn execute(args: &[String]) -> Result<Value> {
+    if args == ["doctor"] {
+        return Media::bundled()?.doctor();
+    }
+    let [media, work, cmd, rest @ ..] = args else {
+        return Err(USAGE.into());
+    };
+    let src = Directory::open(Path::new(media))?;
+    let dst = Directory::open(Path::new(work))?;
+    if cmd == "upgrade" {
+        let [name, rev] = rest else {
+            return Err(USAGE.into());
+        };
+        let revision = rev.parse()?;
+        let upgraded = Project::upgrade(&dst, name, revision)?;
+        return Ok(json!({"revision":revision, "upgraded":upgraded}));
+    }
+    if cmd == "show" {
+        let [name, flags @ ..] = rest else {
+            return Err(USAGE.into());
+        };
+        if !flags.is_empty() && flags != ["--edit"] {
+            return Err(USAGE.into());
+        }
+        let p = Project::load(&dst, name)?;
+        if flags == ["--edit"] {
+            return Ok(serde_json::to_value(p.edit())?);
+        }
+        return Ok(
+            json!({"revision":p.revision,"frames":p.edit().frames()?,"edit":p.edit(),"log":p.log()}),
+        );
+    }
+    let tools = Media::bundled()?;
+    match (cmd.as_str(), rest) {
+        ("apply" | "undo" | "redo", [name, rev, tail @ ..]) => {
+            let revision = rev.parse()?;
+            let dry = tail.last().is_some_and(|s| s == "--dry-run");
+            let change = match (cmd.as_str(), &tail[..tail.len() - usize::from(dry)]) {
+                ("apply", [file]) if file != "-" => Change::Apply(Edit::load(&dst, file)?),
+                ("apply", []) if io::stdin().is_terminal() => {
+                    return Err("pipe an edit, pass - to paste JSON or specify an edit file".into());
+                }
+                ("apply", [] | [_]) => Change::Apply(Edit::from_reader(io::stdin().lock())?),
+                ("undo", []) => Change::Undo,
+                ("redo", []) => Change::Redo,
+                _ => return Err(USAGE.into()),
+            };
+            return tools.change(&src, &dst, name, revision, change, dry);
+        }
+        ("render", [name, preset, out, tail @ ..]) => {
+            let project = Project::load(&dst, name)?;
+            let preset = match preset.as_str() {
+                "preview" => Preset::Preview,
+                "cpu-fallback" => Preset::CpuFallback,
+                _ => return Err("choose preview or cpu-fallback for this VP9/Opus build".into()),
+            };
+            let span = match tail {
+                [] => None,
+                [a, b] => Some([a.parse()?, b.parse()?]),
+                _ => return Err(USAGE.into()),
+            };
+            return dst.create(out, |f| tools.render(&project, &src, f, preset, span));
+        }
+        ("doctor", []) => return tools.doctor(),
+        ("probe", [file]) => return tools.probe(src.read(file)?),
+        ("levels", [file, level, gap]) => {
+            return tools.levels(src.read(file)?, level.parse()?, gap.parse()?);
+        }
+        ("check", [file]) => return tools.check(src.read(file)?),
+        ("sync", [name, file]) => {
+            return tools.sync(&Project::load(&dst, name)?, &src, dst.read(file)?);
+        }
+        ("compare", [a, b, radius, center @ ..]) if center.len() <= 1 => {
+            let center = center.first().map_or(Ok(0), |v| v.parse())?;
+            return tools.compare(src.read(a)?, src.read(b)?, radius.parse()?, center);
+        }
+        ("frame", [file, start, width, out]) => dst.create(out, |o| {
+            tools.frame(src.read(file)?, start.parse()?, width.parse()?, o)
+        })?,
+        ("transcribe", [file, start, duration, out]) => dst.create(out, |o| {
+            tools.transcribe(src.read(file)?, start.parse()?, duration.parse()?, o)
+        })?,
+        _ => return Err(USAGE.into()),
+    }
+    Ok(json!({"created":rest.last()}))
+}
+
+fn main() -> ExitCode {
+    let args: Vec<_> = env::args().skip(1).collect();
+    if args.is_empty() || args[0] == "--help" {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    match execute(&args) {
+        Ok(value) => match writeln!(io::stdout().lock(), "{value}") {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        },
+        Err(e) => {
+            let op = match args.as_slice() {
+                [cmd] if cmd == "doctor" => "doctor",
+                [_, _, cmd, ..] => cmd.as_str(),
+                _ => "usage",
+            };
+            let current = e.downcast_ref::<clive::RevisionConflict>().map(|c| c.0);
+            let (code, next) = match op {
+                _ if current.is_some() => (
+                    "revision_conflict",
+                    "Run show and reconcile your edit with the current revision.",
+                ),
+                "apply" | "undo" | "redo" | "upgrade" => (
+                    "edit_failed",
+                    "Check the edit and current revision with show.",
+                ),
+                "render" => (
+                    "render_failed",
+                    "Check doctor, input coverage and a fresh WebM filename.",
+                ),
+                "doctor" => (
+                    "bundle_failed",
+                    "Build the local bundle with scripts/build-media.",
+                ),
+                "show" => (
+                    "project_failed",
+                    "Check the work directory, project name and version.",
+                ),
+                _ => (
+                    "inspection_failed",
+                    "Check --help, the input file and workspace permissions.",
+                ),
+            };
+            eprintln!(
+                "{}",
+                json!({"error":e.to_string(),"operation":op,"code":code,"next":next,"current_revision":current,"retryable":current.is_some()})
+            );
+            ExitCode::FAILURE
+        }
+    }
+}

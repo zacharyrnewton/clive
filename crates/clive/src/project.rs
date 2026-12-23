@@ -1,0 +1,664 @@
+use crate::{Directory, Media, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    io::{self, Read, Seek},
+    os::unix::fs::MetadataExt,
+};
+
+const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
+const PROJECT_VERSION: u32 = 2;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Source {
+    pub file: String,
+    /// Positive offsets read later in this file for both picture and sound.
+    #[serde(default)]
+    pub offset_ms: i64,
+    /// Set to mix the first audio stream into mono. None excludes this source's sound.
+    #[serde(default)]
+    pub gain_db: Option<f64>,
+    #[serde(default)]
+    pub center_pct: Option<u32>,
+    #[serde(default)]
+    pub still: bool,
+}
+
+/// A picture switch on the shared source clock. With a right angle, the primary angle is on the left.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Shot {
+    /// Keep the assigned ID when editing a shot. Omit it to create a new shot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// A display name that can change or repeat without affecting identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub at_ms: u64,
+    pub angle: String,
+    #[serde(default)]
+    pub right: Option<String>,
+}
+
+fn shot_number(id: &str) -> Option<u64> {
+    let digits = id.strip_prefix("shot-")?;
+    if !matches!(digits.as_bytes().first(), Some(b'1'..=b'9')) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// A complete shot list on a shared source clock. All millisecond ranges are half open.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Edit {
+    pub size: [u32; 2],
+    pub rate: [u64; 2],
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub sources: BTreeMap<String, Source>,
+    pub shots: Vec<Shot>,
+    #[serde(default)]
+    pub fade_ms: u64,
+    #[serde(default)]
+    pub master_db: f64,
+    #[serde(default)]
+    pub omit_ms: Vec<[u64; 2]>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Snapshot {
+    edit: Edit,
+    sha256: BTreeMap<String, String>,
+    #[serde(default)]
+    stamps: BTreeMap<String, FileStamp>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileStamp {
+    device: u64,
+    inode: u64,
+    bytes: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+fn stamp(file: &File) -> io::Result<FileStamp> {
+    let m = file.metadata()?;
+    Ok(FileStamp {
+        device: m.dev(),
+        inode: m.ino(),
+        bytes: m.len(),
+        modified: (m.mtime(), m.mtime_nsec()),
+        changed: (m.ctime(), m.ctime_nsec()),
+    })
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Project {
+    version: u32,
+    pub revision: u64,
+    #[serde(default)]
+    last_shot_id: u64,
+    current: Snapshot,
+    #[serde(default)]
+    undo: Vec<Snapshot>,
+    #[serde(default)]
+    redo: Vec<Snapshot>,
+    #[serde(default)]
+    log: Vec<Batch>,
+}
+
+/// One revision transition with the resulting shot count and change in program length.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Batch {
+    pub before: u64,
+    pub after: u64,
+    pub command: String,
+    pub duration_delta_ms: i64,
+    pub shots: usize,
+}
+
+/// Replace the complete edit or restore a saved edit as a new revision.
+pub enum Change {
+    Apply(Edit),
+    Undo,
+    Redo,
+}
+
+/// The saved revision when an edit's precondition failed.
+#[derive(Debug)]
+pub struct RevisionConflict(pub u64);
+
+impl std::fmt::Display for RevisionConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "revision conflict, review revision {}", self.0)
+    }
+}
+impl std::error::Error for RevisionConflict {}
+
+pub(crate) fn round(value: u64, n: u64, d: u64) -> u64 {
+    (value * n + d / 2) / d
+}
+
+impl Edit {
+    /// Parse one complete JSON edit of at most 16 MiB. Use [Self::frames] to validate timing and routing.
+    pub fn from_reader(input: impl Read) -> Result<Self> {
+        let mut bytes = Vec::new();
+        input
+            .take(MAX_JSON_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > MAX_JSON_BYTES {
+            return Err("edit exceeds 16 MiB".into());
+        }
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    /// Read a proposed edit directly from the work directory.
+    pub fn load(work: &Directory, name: &str) -> Result<Self> {
+        Self::from_reader(work.read(name)?)
+    }
+
+    pub(crate) fn frame(&self, at: u64) -> u64 {
+        round(at - self.start_ms, self.rate[0], 1000 * self.rate[1])
+    }
+    pub(crate) fn samples(&self, frames: u64) -> u64 {
+        round(frames, 48000 * self.rate[1], self.rate[0])
+    }
+    /// Validate timing and routing and count output frames after omissions.
+    pub fn frames(&self) -> Result<u64> {
+        let [n, d] = self.rate;
+        let [w, h] = self.size;
+        if !(1..=1_000_000).contains(&n)
+            || !(1..=100_000).contains(&d)
+            || n < d
+            || n > 120 * d
+            || !(64..=4096).contains(&w)
+            || w % 4 != 0
+            || !(64..=2160).contains(&h)
+            || h % 2 != 0
+        {
+            return Err("use 1..120 fps, width divisible by four and even height".into());
+        }
+        if !(-30.0..=18.0).contains(&self.master_db) {
+            return Err("master gain must be -30 to 18 dB".into());
+        }
+        if self.end_ms <= self.start_ms
+            || self.end_ms > 86_400_000
+            || self.fade_ms > (self.end_ms - self.start_ms) / 2
+        {
+            return Err("invalid source range or fade".into());
+        }
+        if self.sources.is_empty()
+            || self.sources.len() > 8
+            || !self.sources.values().any(|s| s.gain_db.is_some())
+        {
+            return Err(
+                "use up to eight sources and enable at least one microphone with gain_db".into(),
+            );
+        }
+        for (id, s) in &self.sources {
+            if id.is_empty()
+                || s.center_pct.is_some_and(|x| !(25..=75).contains(&x))
+                || s.gain_db.is_some_and(|v| !(-60.0..=36.0).contains(&v))
+                || s.offset_ms < -(self.start_ms as i64)
+                || s.offset_ms > 86_400_000
+                || (s.still && (s.gain_db.is_some() || s.offset_ms != 0))
+            {
+                return Err(format!("invalid source settings for {id}").into());
+            }
+        }
+        let frames = self.frame(self.end_ms);
+        if self.shots.first().map(|s| s.at_ms) != Some(self.start_ms) || self.shots.len() > 10_000 {
+            return Err("first shot must start at start_ms, maximum 10000 shots".into());
+        }
+        let mut ids = BTreeSet::new();
+        let mut next = 0;
+        for shot in &self.shots {
+            if let Some(id) = &shot.id {
+                if shot_number(id).is_none() {
+                    return Err("use label for names, keep IDs from show PROJECT --edit and omit id for new shots".into());
+                }
+                if !ids.insert(id) {
+                    return Err(format!("duplicate shot ID {id}, omit id on the copy").into());
+                }
+            }
+            if !self.sources.contains_key(&shot.angle)
+                || shot
+                    .right
+                    .as_ref()
+                    .is_some_and(|id| id == &shot.angle || !self.sources.contains_key(id))
+            {
+                return Err(format!("invalid shot angle at {}", shot.at_ms).into());
+            }
+            if !(self.start_ms..self.end_ms).contains(&shot.at_ms)
+                || !(next..frames).contains(&self.frame(shot.at_ms))
+            {
+                return Err(format!(
+                    "shot at {} ms outside range or collapsed onto another frame",
+                    shot.at_ms
+                )
+                .into());
+            }
+            next = self.frame(shot.at_ms) + 1;
+        }
+        let mut last = 0;
+        let mut kept = frames;
+        for &[from, to] in &self.omit_ms {
+            if self.omit_ms.len() > 32 || from <= self.start_ms || to >= self.end_ms || from >= to {
+                return Err("use up to 32 interior omissions".into());
+            }
+            let (a, b) = (self.frame(from), self.frame(to));
+            if a <= last || a >= b || b >= frames {
+                return Err("omissions must leave at least one frame between ranges".into());
+            }
+            if self
+                .shots
+                .iter()
+                .any(|s| (a..b).contains(&self.frame(s.at_ms)))
+            {
+                return Err("move shots out of omitted ranges".into());
+            }
+            kept -= b - a;
+            last = b;
+        }
+        if self.samples(kept) < self.fade_ms * 96 {
+            return Err("fades overlap after cuts".into());
+        }
+        Ok(kept)
+    }
+
+    pub(crate) fn spans(&self) -> Vec<[u64; 2]> {
+        let mut start = 0;
+        let mut spans = vec![];
+        for &[from, to] in &self.omit_ms {
+            spans.push([start, self.frame(from)]);
+            start = self.frame(to);
+        }
+        spans.push([start, self.frame(self.end_ms)]);
+        spans
+    }
+
+    pub(crate) fn audio_spans(&self, hz: u64) -> Vec<[u64; 2]> {
+        let samples = |f| round(f, hz * self.rate[1], self.rate[0]);
+        let mut timeline = 0;
+        self.spans()
+            .into_iter()
+            .map(|[from, to]| {
+                let before = samples(timeline);
+                timeline += to - from;
+                let length = samples(timeline) - before;
+                let end = (samples(from) + length).min(samples(to));
+                [end - length, end]
+            })
+            .collect()
+    }
+
+    pub(crate) fn video(&self, id: &str) -> bool {
+        self.shots
+            .iter()
+            .any(|s| s.angle == id || s.right.as_deref() == Some(id))
+    }
+}
+
+fn fingerprint(file: &mut File) -> Result<String> {
+    let mut hash = Sha256::new();
+    io::copy(file, &mut hash)?;
+    file.rewind()?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+pub(crate) fn check_picture(stream: &Value, id: &str) -> Result<()> {
+    if matches!(
+        stream["color_transfer"].as_str(),
+        Some("arib-std-b67" | "smpte2084")
+    ) || stream["color_primaries"] == "bt2020"
+    {
+        return Err(format!("use SDR video for {id}, HDR and wide gamut need conversion").into());
+    }
+    if let Some(sar) = stream["sample_aspect_ratio"].as_str()
+        && !matches!(sar, "1:1" | "0:1" | "N/A")
+    {
+        return Err(format!("use square pixels for {id}, found {sar}").into());
+    }
+    Ok(())
+}
+
+impl Snapshot {
+    fn new(edit: Edit) -> Self {
+        Self {
+            edit,
+            sha256: BTreeMap::new(),
+            stamps: BTreeMap::new(),
+        }
+    }
+
+    fn cached(&self, id: &str, stamp: &FileStamp) -> Option<&String> {
+        self.stamps.get(id).filter(|s| *s == stamp)?;
+        self.sha256.get(id)
+    }
+
+    fn check_fingerprints(&self) -> Result<()> {
+        if self.edit.sources.keys().ne(self.sha256.keys()) {
+            return Err("missing or unexpected source fingerprints".into());
+        }
+        Ok(())
+    }
+
+    fn inspect(&mut self, media: &Media, dir: &Directory, previous: &Snapshot) -> Result<()> {
+        self.edit.frames()?;
+        let codecs = media.decodable()?;
+        let length = self.edit.samples(self.edit.frame(self.edit.end_ms)) as f64 / 48000.;
+        for (id, s) in &self.edit.sources {
+            let mut file = dir.read(&s.file)?;
+            let identity = stamp(&file)?;
+            let prior = previous
+                .edit
+                .sources
+                .iter()
+                .find(|(_, v)| v.file == s.file)
+                .map(|(k, _)| k);
+            let hash = match prior.and_then(|k| previous.cached(k, &identity)) {
+                Some(saved) => saved.clone(),
+                None => fingerprint(&mut file)?,
+            };
+            let expected = self
+                .sha256
+                .get(id)
+                .or_else(|| prior.and_then(|k| previous.sha256.get(k)));
+            if expected.is_some_and(|v| v != &hash) || stamp(&file)? != identity {
+                return Err(format!("media changed for {id}, restore the original").into());
+            }
+            self.stamps.insert(id.clone(), identity);
+            let meta = media.probe(file)?;
+            let streams = meta["streams"].as_array().ok_or("no streams")?;
+            let seconds = |v: &Value| v.as_str()?.parse::<f64>().ok();
+            let origin = seconds(&meta["format"]["start_time"]).unwrap_or_default();
+            let start = (self.edit.start_ms as i64 + s.offset_ms) as f64 / 1000.;
+            let end = (start + length).max((self.edit.end_ms as i64 + s.offset_ms) as f64 / 1000.);
+            for (kind, used) in [
+                ("audio", s.gain_db.is_some()),
+                ("video", self.edit.video(id)),
+            ] {
+                if !used {
+                    continue;
+                }
+                let stream = streams
+                    .iter()
+                    .find(|v| v["codec_type"] == kind)
+                    .ok_or_else(|| format!("missing {kind} for {id}"))?;
+                let codec = stream["codec_name"].as_str().unwrap_or("unknown");
+                if !codecs.contains(codec) {
+                    return Err(format!("no {kind} decoder for {codec} in source {id}").into());
+                }
+                if kind == "video" {
+                    check_picture(stream, id)?;
+                }
+                if s.still {
+                    if !matches!(
+                        meta["format"]["format_name"].as_str(),
+                        Some("png_pipe" | "jpeg_pipe")
+                    ) {
+                        return Err("still must be a PNG or JPEG".into());
+                    }
+                } else {
+                    let stream_start = seconds(&stream["start_time"]).unwrap_or(origin) - origin;
+                    if stream_start > start + 0.000001 {
+                        return Err(format!(
+                            "{kind} for {id} begins at {stream_start}s after {start}s"
+                        )
+                        .into());
+                    }
+                    let duration = seconds(&stream["duration"])
+                        .map(|d| d + stream_start)
+                        .or_else(|| seconds(&meta["format"]["duration"]))
+                        .ok_or("unknown duration")?;
+                    if duration + 0.000001 < end {
+                        return Err(
+                            format!("{kind} for {id} ends at {duration}s before {end}s").into()
+                        );
+                    }
+                }
+            }
+            self.sha256.insert(id.clone(), hash);
+        }
+        Ok(())
+    }
+}
+
+impl Project {
+    fn check_name(name: &str) -> Result<()> {
+        if !name.ends_with(".clive") {
+            return Err("use a .clive project filename".into());
+        }
+        Ok(())
+    }
+
+    fn prepare_shots(&mut self) -> Result<()> {
+        let mut legacy_ids = BTreeMap::new();
+        for snapshot in std::iter::once(&mut self.current)
+            .chain(&mut self.undo)
+            .chain(&mut self.redo)
+        {
+            let mut ids = BTreeSet::new();
+            for shot in &mut snapshot.edit.shots {
+                let id = shot.id.as_mut().ok_or("missing saved shot ID")?;
+                if self.version == 1 {
+                    if id.is_empty() || shot.label.is_some() {
+                        return Err("invalid legacy shot".into());
+                    }
+                    let next = legacy_ids.len() as u64 + 1;
+                    let number = legacy_ids.entry(id.clone()).or_insert(next);
+                    shot.label = Some(std::mem::replace(id, format!("shot-{number}")));
+                }
+                let number = shot_number(id).ok_or("invalid saved shot ID")?;
+                if !ids.insert(number) || (self.version != 1 && number > self.last_shot_id) {
+                    return Err("inconsistent saved shot IDs".into());
+                }
+            }
+        }
+        if self.version == 1 {
+            self.last_shot_id = legacy_ids.len() as u64;
+            self.version = PROJECT_VERSION;
+        }
+        Ok(())
+    }
+
+    fn assign_shot_ids(&mut self, edit: &mut Edit) -> Result<()> {
+        let current: BTreeSet<_> = self
+            .current
+            .edit
+            .shots
+            .iter()
+            .filter_map(|s| s.id.as_ref())
+            .collect();
+        for shot in &mut edit.shots {
+            if self.revision == 0 || shot.id.is_none() {
+                self.last_shot_id = self.last_shot_id.checked_add(1).ok_or("shot ID limit")?;
+                shot.id = Some(format!("shot-{}", self.last_shot_id));
+            } else if let Some(id) = &shot.id
+                && !current.contains(id)
+            {
+                return Err(format!("unknown shot ID {id}, omit id for a new shot").into());
+            }
+        }
+        Ok(())
+    }
+
+    fn read(work: &Directory, name: &str) -> Result<(Self, bool)> {
+        Self::check_name(name)?;
+        let file = work.read(name)?;
+        if file.metadata()?.len() > MAX_JSON_BYTES as u64 {
+            return Err("project exceeds 16 MiB".into());
+        }
+        let mut project: Self = serde_json::from_reader(io::BufReader::new(file))?;
+        let legacy = project.version == 1;
+        if !matches!(project.version, 1 | PROJECT_VERSION) || project.revision == 0 {
+            return Err("unsupported project version or revision".into());
+        }
+        project.prepare_shots()?;
+        project.edit().frames()?;
+        project.current.check_fingerprints()?;
+        Ok((project, legacy))
+    }
+
+    /// Validate the current edit and fingerprint keys without opening media.
+    /// Convert legacy shot names in memory without writing to disk.
+    pub fn load(work: &Directory, name: &str) -> Result<Self> {
+        Ok(Self::read(work, name)?.0)
+    }
+
+    /// Return true if the format was upgraded, or false if already current.
+    /// Preserve revision and history. A stale expected revision returns [RevisionConflict].
+    pub fn upgrade(work: &Directory, name: &str, expected: u64) -> Result<bool> {
+        let _lock = work.lock()?;
+        let (project, legacy) = Self::read(work, name)?;
+        if project.revision != expected {
+            return Err(RevisionConflict(project.revision).into());
+        }
+        if legacy {
+            project.save(work, name, true, false)?;
+        }
+        Ok(legacy)
+    }
+
+    fn save(&self, work: &Directory, name: &str, replace: bool, dry: bool) -> Result<()> {
+        let data = serde_json::to_vec_pretty(self)?;
+        if data.len() > MAX_JSON_BYTES {
+            return Err("history exceeds 16 MiB, start a new project from the current edit".into());
+        }
+        if !dry {
+            work.publish(name, replace, |mut file| {
+                use io::Write;
+                file.write_all(&data)?;
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    pub fn edit(&self) -> &Edit {
+        &self.current.edit
+    }
+
+    /// Saved changes in commit order, including undo and redo. Portable copies may omit history.
+    pub fn log(&self) -> &[Batch] {
+        &self.log
+    }
+
+    pub(crate) fn original(&self, dir: &Directory, id: &str, preview: bool) -> Result<File> {
+        let mut file = dir.read(&self.edit().sources[id].file)?;
+        if preview && self.current.cached(id, &stamp(&file)?).is_some() {
+            return Ok(file);
+        }
+        if self.current.sha256.get(id) != Some(&fingerprint(&mut file)?) {
+            return Err(format!("restore original media for {id}").into());
+        }
+        Ok(file)
+    }
+}
+
+impl Media {
+    /// Validate a complete batch against the locked revision. Zero creates a project.
+    /// A dry run returns the proposed changes without publishing a new revision.
+    pub fn change(
+        &self,
+        src: &Directory,
+        work: &Directory,
+        name: &str,
+        expected: u64,
+        mut change: Change,
+        dry: bool,
+    ) -> Result<Value> {
+        let lock = work.lock()?;
+        let mut project = if expected == 0 && !work.exists(name)? {
+            Project::check_name(name)?;
+            let Change::Apply(edit) = &change else {
+                return Err("start with apply".into());
+            };
+            Project {
+                version: PROJECT_VERSION,
+                revision: 0,
+                last_shot_id: 0,
+                current: Snapshot::new(edit.clone()),
+                undo: vec![],
+                redo: vec![],
+                log: vec![],
+            }
+        } else {
+            Project::load(work, name)?
+        };
+        if project.revision != expected {
+            return Err(RevisionConflict(project.revision).into());
+        }
+        if let Change::Apply(edit) = &mut change {
+            edit.frames()?;
+            project.assign_shot_ids(edit)?;
+        }
+        let before = project.current;
+        let restoring = matches!(change, Change::Undo | Change::Redo);
+        let (command, mut after) = match change {
+            Change::Apply(edit) => {
+                project.redo.clear();
+                if expected != 0 {
+                    project.undo.push(before.clone());
+                }
+                ("apply", Snapshot::new(edit))
+            }
+            Change::Undo => {
+                project.redo.push(before.clone());
+                ("undo", project.undo.pop().ok_or("nothing to undo")?)
+            }
+            Change::Redo => {
+                project.undo.push(before.clone());
+                ("redo", project.redo.pop().ok_or("nothing to redo")?)
+            }
+        };
+        if restoring {
+            after.check_fingerprints()?;
+        }
+        after.inspect(self, src, &before)?;
+        let old = &before.edit;
+        let new = &after.edit;
+        let diff = |a: &[Shot], b: &[Shot]| {
+            let previous: BTreeMap<_, _> = b.iter().map(|s| (&s.id, s)).collect();
+            a.iter()
+                .filter(|s| previous.get(&s.id) != Some(s))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let duration = |e: &Edit| -> Result<i64> {
+            Ok(round(e.frames()?, 1000 * e.rate[1], e.rate[0]) as i64)
+        };
+        let old_duration = if expected == 0 { 0 } else { duration(old)? };
+        let old_shots: &[Shot] = if expected == 0 { &[] } else { &old.shots };
+        project.revision = expected.checked_add(1).ok_or("revision limit")?;
+        let delta = duration(new)? - old_duration;
+        let report = json!({
+            "revision":project.revision,"dry_run":dry,"frames":new.frames()?,
+            "duration_delta_ms":delta,"removed":diff(old_shots,&new.shots),
+            "added":diff(&new.shots,old_shots),
+            "sources":new.sources,"omit_ms":new.omit_ms,"range_ms":[new.start_ms,new.end_ms],
+            "size":new.size,"rate":new.rate,"fade_ms":new.fade_ms,"master_db":new.master_db
+        });
+        project.log.push(Batch {
+            before: expected,
+            after: project.revision,
+            command: command.into(),
+            duration_delta_ms: delta,
+            shots: new.shots.len(),
+        });
+        project.current = after;
+        project.save(work, name, expected != 0, dry)?;
+        drop(lock);
+        Ok(report)
+    }
+}
