@@ -9,9 +9,9 @@ use std::{
 
 const USAGE: &str = "clive-studio MEDIA_DIR WORK_DIR <command>
   doctor
-  apply PROJECT REVISION EDIT.json [--dry-run]
+  apply PROJECT REVISION [EDIT.json|-] [--dry-run]
   undo|redo PROJECT REVISION [--dry-run]
-  show PROJECT
+  show PROJECT [--edit]
   render PROJECT preview|cpu-fallback OUT.webm [FIRST_FRAME END_FRAME]
   probe FILE
   levels FILE THRESHOLD_DB JOIN_MS
@@ -19,7 +19,10 @@ const USAGE: &str = "clive-studio MEDIA_DIR WORK_DIR <command>
   sync PROJECT EXPORT.webm
   check FILE
   frame FILE TIME_MS WIDTH OUT.png
-  transcribe FILE TIME_MS LENGTH_MS OUT.srt";
+  transcribe FILE TIME_MS LENGTH_MS OUT.srt
+
+Use a .clive project filename. Omit EDIT.json or pass - to read one edit from stdin.
+Use show PROJECT --edit to print just the JSON accepted by apply.";
 
 fn execute(args: &[String]) -> Result<Value> {
     if args == ["doctor"] {
@@ -30,8 +33,14 @@ fn execute(args: &[String]) -> Result<Value> {
     };
     let src = Directory::open(Path::new(media))?;
     let dst = Directory::open(Path::new(work))?;
-    if let ("show", [name]) = (cmd.as_str(), rest) {
+    if let ("show", [name, flags @ ..]) = (cmd.as_str(), rest) {
+        if !flags.is_empty() && flags != ["--edit"] {
+            return Err(USAGE.into());
+        }
         let p = Project::load(&dst, name)?;
+        if flags == ["--edit"] {
+            return Ok(serde_json::to_value(p.edit())?);
+        }
         return Ok(
             json!({"revision":p.revision,"frames":p.edit().frames()?,"edit":p.edit(),"log":p.log()}),
         );
@@ -39,14 +48,16 @@ fn execute(args: &[String]) -> Result<Value> {
     let tools = Media::bundled()?;
     match (cmd.as_str(), rest) {
         ("apply" | "undo" | "redo", [name, rev, tail @ ..]) => {
+            let revision = rev.parse()?;
             let dry = tail.last().is_some_and(|s| s == "--dry-run");
             let change = match (cmd.as_str(), &tail[..tail.len() - usize::from(dry)]) {
-                ("apply", [file]) => Change::Apply(Edit::load(&dst, file)?),
+                ("apply", [file]) if file != "-" => Change::Apply(Edit::load(&dst, file)?),
+                ("apply", [] | [_]) => Change::Apply(Edit::from_reader(io::stdin().lock())?),
                 ("undo", []) => Change::Undo,
                 ("redo", []) => Change::Redo,
                 _ => return Err(USAGE.into()),
             };
-            return tools.change(&src, &dst, name, rev.parse()?, change, dry);
+            return tools.change(&src, &dst, name, revision, change, dry);
         }
         ("render", [name, preset, out, tail @ ..]) => {
             let project = Project::load(&dst, name)?;

@@ -70,6 +70,31 @@ fn edit() -> Edit {
 }
 
 #[test]
+fn edit_inputs_accept_one_bounded_json_document() -> Result<()> {
+    use std::io::{self, Read};
+
+    let temp = Scratch::new();
+    let dir = Directory::open(&temp.0)?;
+    let data = serde_json::to_vec(&edit())?;
+    fs::write(temp.0.join("input.json"), &data)?;
+    assert_eq!(
+        Edit::load(&dir, "input.json")?,
+        Edit::from_reader(&data[..])?
+    );
+    assert!(Edit::from_reader(data.as_slice().chain(&b"{}"[..])).is_err());
+    let padded = data
+        .as_slice()
+        .chain(io::repeat(b' ').take(16 * 1024 * 1024));
+    assert!(
+        Edit::from_reader(padded)
+            .unwrap_err()
+            .to_string()
+            .contains("16 MiB")
+    );
+    Ok(())
+}
+
+#[test]
 fn fractional_clocks_round_absolute_endpoints_without_drift() -> Result<()> {
     let mut e = edit();
     e.end_ms = e.start_ms + 7_200_000;
@@ -213,8 +238,11 @@ fn multicam_render_and_preview() -> Result<()> {
     })?;
     let levels = media.levels(dir.read("a.webm")?, -35., 100)?;
     assert_eq!(levels["active_ms"].as_array().unwrap().len(), 2);
-    let name = "test.clive.json";
+    let name = "test.clive";
     let apply = |e, revision, dry| media.change(&dir, &dir, name, revision, Change::Apply(e), dry);
+    let bad_name = media.change(&dir, &dir, "test.json", 0, Change::Apply(edit()), false);
+    assert!(bad_name.unwrap_err().to_string().contains(".clive"));
+    assert!(!temp.0.join("test.json").exists());
     for (file, transfer, sar, reason) in [
         ("hdr.webm", "arib-std-b67", 1, "SDR"),
         ("wide.webm", "bt709", 2, "square pixels"),
@@ -272,7 +300,7 @@ fn multicam_render_and_preview() -> Result<()> {
     let project = Project::load(&dir, name)?;
     let mut damaged = serde_json::to_value(&project)?;
     damaged["undo"][0]["sha256"]["extra"] = json!("stale");
-    let copy = "damaged.clive.json";
+    let copy = "damaged.clive";
     dir.create(copy, |out| Ok(serde_json::to_writer(out, &damaged)?))?;
     assert!(
         media

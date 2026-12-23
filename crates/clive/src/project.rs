@@ -5,9 +5,11 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
-    io::{self, Seek},
+    io::{self, Read, Seek},
     os::unix::fs::MetadataExt,
 };
+
+const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -132,13 +134,21 @@ pub(crate) fn round(value: u64, n: u64, d: u64) -> u64 {
 }
 
 impl Edit {
-    /// Parse an edit from the work directory. Use [Self::frames] to validate timing and routing.
-    pub fn load(work: &Directory, name: &str) -> Result<Self> {
-        let input = work.read(name)?;
-        if input.metadata()?.len() > 16 * 1024 * 1024 {
+    /// Parse one complete JSON edit of at most 16 MiB. Use [Self::frames] to validate timing and routing.
+    pub fn from_reader(input: impl Read) -> Result<Self> {
+        let mut bytes = Vec::new();
+        input
+            .take(MAX_JSON_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > MAX_JSON_BYTES {
             return Err("edit exceeds 16 MiB".into());
         }
-        Ok(serde_json::from_reader(io::BufReader::new(input))?)
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    /// Read a proposed edit directly from the work directory.
+    pub fn load(work: &Directory, name: &str) -> Result<Self> {
+        Self::from_reader(work.read(name)?)
     }
 
     pub(crate) fn frame(&self, at: u64) -> u64 {
@@ -403,10 +413,18 @@ impl Snapshot {
 }
 
 impl Project {
+    fn check_name(name: &str) -> Result<()> {
+        if !name.ends_with(".clive") {
+            return Err("use a .clive project filename".into());
+        }
+        Ok(())
+    }
+
     /// Validate the saved edit and fingerprint keys without opening any media.
     pub fn load(work: &Directory, name: &str) -> Result<Self> {
+        Self::check_name(name)?;
         let file = work.read(name)?;
-        if file.metadata()?.len() > 16 * 1024 * 1024 {
+        if file.metadata()?.len() > MAX_JSON_BYTES as u64 {
             return Err("project exceeds 16 MiB".into());
         }
         let project: Self = serde_json::from_reader(std::io::BufReader::new(file))?;
@@ -451,11 +469,9 @@ impl Media {
         change: Change,
         dry: bool,
     ) -> Result<Value> {
-        if !name.ends_with(".clive.json") {
-            return Err("use a .clive.json project filename".into());
-        }
         let lock = work.lock()?;
         let mut project = if expected == 0 && !work.exists(name)? {
+            Project::check_name(name)?;
             let Change::Apply(edit) = &change else {
                 return Err("start with apply".into());
             };
@@ -528,7 +544,7 @@ impl Media {
         });
         project.current = after;
         let data = serde_json::to_vec_pretty(&project)?;
-        if data.len() > 16 * 1024 * 1024 {
+        if data.len() > MAX_JSON_BYTES {
             return Err("history exceeds 16 MiB, start a new project from the current edit".into());
         }
         if !dry {

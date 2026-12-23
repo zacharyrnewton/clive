@@ -49,10 +49,17 @@ clive-studio media work levels left.mp4 -38 500
 clive-studio media work compare left.mp4 right.mp4 500
 ```
 
-Save this example as `work/edit.json` with two synchronized recordings at
-least 13 seconds long. Here each carries one isolated microphone.
+Each `.clive` project is one versioned JSON file. It stores the accepted
+edit, source fingerprints, revision and history. Keep the original
+recordings in the media directory. To migrate an earlier `.clive.json`
+project, rename it to end in `.clive` without changing its contents.
 
-```json
+Send a complete edit to `apply` on stdin. This example assumes two
+synchronized recordings at least 13 seconds long, each with one microphone.
+Revision zero creates a project. Add `--dry-run` after `0` to try it first.
+
+```sh
+clive-studio media work apply show.clive 0 <<'JSON'
 {
   "size": [1280, 720], "rate": [30000, 1001],
   "start_ms": 1000, "end_ms": 12500, "fade_ms": 150,
@@ -67,22 +74,39 @@ least 13 seconds long. Here each carries one isolated microphone.
   ],
   "omit_ms": [[7600, 8500]]
 }
+JSON
 ```
+
+Once the edit is saved, preview and export directly from the project.
 
 ```sh
-clive-studio media work apply show.clive.json 0 edit.json --dry-run
-clive-studio media work apply show.clive.json 0 edit.json
-clive-studio media work show show.clive.json
-clive-studio media work render show.clive.json preview sample.webm 30 160
-clive-studio media work render show.clive.json cpu-fallback program.webm
+clive-studio media work show show.clive
+clive-studio media work render show.clive preview sample.webm 30 160
+clive-studio media work render show.clive cpu-fallback program.webm
 clive-studio work work check program.webm
-clive-studio media work sync show.clive.json program.webm
+clive-studio media work sync show.clive program.webm
 ```
 
+### Revise the cut
+
+`show PROJECT --edit` prints exactly the JSON that `apply` accepts.
+For example, move the answer shot earlier using jq and preview the diff.
+Remove `--dry-run` and repeat the pipeline to commit the change.
+
+```sh
+clive-studio media work show show.clive --edit |
+  jq '(.shots[] | select(.id == "answer") | .at_ms) = 4000' |
+  clive-studio media work apply show.clive 1 --dry-run
+```
+
+Omit the edit filename or pass `-` for stdin. To work in a text editor,
+save the output of `show show.clive --edit` as `work/edit.json`, edit it,
+then run `clive-studio media work apply show.clive 1 edit.json --dry-run`.
+The saved project never depends on this optional input file.
+
 The first argument after the project in an edit command is the expected
-revision. Zero creates a project. For a revision 1 project, change the JSON
-and use `apply show.clive.json 1 edit.json`. Use `undo show.clive.json 2`
-and `redo show.clive.json 3` to step back and forward. A fresh apply clears
+revision. After committing revision 2, use `undo show.clive 2` and
+`redo show.clive 3` to step back and forward. A fresh apply clears
 redo history. Each change locks the work directory across Clive writers,
 checks the revision and source fingerprints, and atomically publishes a
 complete project. Dry runs report the proposed revision and diff without
@@ -96,9 +120,13 @@ when the device, inode, size, modification time and change time still match.
 Use a local filesystem with reliable timestamps. CPU exports and `sync`
 read and hash the selected originals again.
 
-Keep the project and source files to reproduce a cut. The optional
-log and undo/redo stacks can be left out of a portable copy. To branch, save
-the `edit` object from `show` and apply it to a fresh project.
+To start an alternative cut without carrying over the old history, pipe
+the edit into a new project.
+
+```sh
+clive-studio media work show show.clive --edit |
+  clive-studio media work apply alternate.clive 0
+```
 
 ### Timing and mix
 
