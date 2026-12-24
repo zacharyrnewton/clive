@@ -565,8 +565,34 @@ impl Media {
         cmd
     }
 
-    fn dialogue(cmd: &mut Command, inputs: &Originals, first_input: usize) -> Result<String> {
-        let mut mappings = vec![];
+    fn filter_graph(cmd: &mut Command, mappings: Vec<FdMapping>, filters: &str) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if filters.len() >= 128 * 1024 {
+            use nix::sys::memfd::{MFdFlags, memfd_create};
+            let mut graph = File::from(memfd_create("clive-filters", MFdFlags::MFD_CLOEXEC)?);
+            graph.write_all(filters.as_bytes())?;
+            graph.rewind()?;
+            let fd = mappings.len() as i32 + 3;
+            let mut mappings = mappings;
+            mappings.push(FdMapping {
+                parent_fd: graph.into(),
+                child_fd: fd,
+            });
+            cmd.fd_mappings(mappings)?
+                .args(["-/filter_complex", &format!("pipe:{fd}")]);
+            return Ok(());
+        }
+        cmd.fd_mappings(mappings)?
+            .args(["-filter_complex", filters]);
+        Ok(())
+    }
+
+    fn dialogue(
+        cmd: &mut Command,
+        inputs: &Originals,
+        first_input: usize,
+        mappings: &mut Vec<FdMapping>,
+    ) -> Result<String> {
         let mut filters = String::new();
         let mut labels = String::new();
         let edit = inputs.edit();
@@ -604,7 +630,6 @@ impl Media {
             ));
             labels.push_str(&format!("[a{index}]"));
         }
-        cmd.fd_mappings(mappings)?;
         filters.push_str(&format!(
             "{labels}amix=inputs={count}:normalize=0:duration=shortest"
         ));
@@ -653,14 +678,17 @@ impl Media {
         };
 
         let mut origin = 0;
+        let mut mappings = vec![];
         let mut filters = match audio {
-            AudioInput::Dialogue(inputs) => Self::dialogue(&mut cmd, inputs, usize::from(!wav))?,
+            AudioInput::Dialogue(inputs) => {
+                Self::dialogue(&mut cmd, inputs, usize::from(!wav), &mut mappings)?
+            }
             AudioInput::Story { stream, start } => {
                 origin = start;
-                cmd.fd_mappings(vec![FdMapping {
+                mappings.push(FdMapping {
                     parent_fd: stream.into(),
                     child_fd: 3,
-                }])?;
+                });
                 cmd.args(["-f", "f32le", "-ar", "48000", "-ac", "1", "-i", "pipe:3"]);
                 format!("[{}:a:0]aformat=channel_layouts=mono", usize::from(!wav))
             }
@@ -700,9 +728,8 @@ impl Media {
         ];
         let preset = match export {
             Export::Assemble(..) => {
+                Self::filter_graph(&mut cmd, mappings, &filters)?;
                 cmd.args([
-                    "-filter_complex",
-                    &filters,
                     "-map",
                     "0:v:0",
                     "-map",
@@ -733,9 +760,8 @@ impl Media {
         }
         let (speed, quality) = match preset {
             Preset::Wav => {
+                Self::filter_graph(&mut cmd, mappings, &filters)?;
                 cmd.args([
-                    "-filter_complex",
-                    &filters,
                     "-map",
                     "[mix]",
                     "-map_metadata",
@@ -766,9 +792,8 @@ impl Media {
             filters.push_str(",scale=640:-2");
         }
         filters.push_str("[picture]");
+        Self::filter_graph(&mut cmd, mappings, &filters)?;
         cmd.args([
-            "-filter_complex",
-            &filters,
             "-map",
             "[picture]",
             "-map",
@@ -802,6 +827,7 @@ impl Media {
 
     fn layer(&self, inputs: &Originals, layer: &Layer, skip: u64) -> Result<Decoder> {
         let mut cmd = self.encode_command();
+        let mut mappings = vec![];
         let mut filters = if let Some(id) = layer.source {
             inputs.audio_clocks[id].configure(&mut cmd, 0);
             cmd.stdin(inputs.open(id)?).args([
@@ -814,7 +840,7 @@ impl Media {
             ]);
             format!("[0:a:0]{}", AudioClock::mono_filter(48_000, 0, 0))
         } else {
-            let mut chain = Self::dialogue(&mut cmd, inputs, 0)?;
+            let mut chain = Self::dialogue(&mut cmd, inputs, 0, &mut mappings)?;
             splice(inputs.edit(), &mut chain);
             chain
         };
@@ -846,15 +872,8 @@ impl Media {
             filters.push_str(&format!(",atrim=start_sample={skip}"));
         }
         filters.push_str("[clip]");
-        Decoder::start(cmd.args([
-            "-filter_complex",
-            &filters,
-            "-map",
-            "[clip]",
-            "-f",
-            "f32le",
-            "pipe:1",
-        ]))
+        Self::filter_graph(&mut cmd, mappings, &filters)?;
+        Decoder::start(cmd.args(["-map", "[clip]", "-f", "f32le", "pipe:1"]))
     }
 
     fn soundtrack(

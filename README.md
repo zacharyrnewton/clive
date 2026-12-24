@@ -600,7 +600,10 @@ undo stack, use the current revision from `show`, for example
   smoothed clock. It inserts silence or removes samples for gaps or
   overlaps of about 10 ms or more. A sustained 5 ms shift can take
   several seconds to correct. Clive trims the tail or adds silence to
-  match the decoded packet end with 1 ms tolerance.
+  match the decoded packet end with 1 ms tolerance. Even one early
+  timestamp on the last packet can leave a render short of the requested
+  end. If Clive reports insufficient audio coverage, shorten the edit
+  to the last covered frame or sample.
   FFmpeg can remove jumps over 10 seconds in MPEG-TS, MPEG-PS and Ogg
   before Clive sees them. Clive decodes Matroska, WebM and MPEG-PS audio
   from the start to avoid inaccurate seeks. Late excerpts can take longer
