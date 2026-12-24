@@ -322,15 +322,15 @@ impl Media {
     fn windows(&self, mut source: File, range: Scan, threshold: i32) -> Result<Vec<Level>> {
         let start = range.start_ms * 48;
         let meta = self.probe_and_rewind(&mut source)?;
+        let audio = meta["streams"]
+            .as_array()
+            .and_then(|s| s.iter().find(|v| v["codec_type"] == "audio"))
+            .ok_or("missing audio stream")?;
         let mut end = range.end_ms * 48;
         if meta["format"]["format_name"]
             .as_str()
             .is_some_and(|name| name.starts_with("mov,"))
         {
-            let audio = meta["streams"]
-                .as_array()
-                .and_then(|s| s.iter().find(|v| v["codec_type"] == "audio"))
-                .ok_or("missing audio stream")?;
             let seconds = |v: &Value| v.as_str()?.parse::<f64>().ok();
             if let Some(duration) = seconds(&audio["duration"]) {
                 let origin = seconds(&meta["format"]["start_time"]).unwrap_or_default();
