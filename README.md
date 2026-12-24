@@ -109,10 +109,13 @@ clive-studio media work show session.clive --edit
 clive-studio media work render session.clive wav session.wav
 ```
 
-Reopen with the same media root or a copy of the tree. `show` can recover
-the saved paths even with originals offline. If a required recording is
-missing, restore it at that path and retry. Clive never substitutes another
-file with the same name.
+Render again with the same media root or a copy of the tree. If a required
+recording is missing, restore it at the saved path and retry. Clive never
+substitutes another file with the same name.
+
+`show` needs an existing media directory but never opens the recordings.
+If the media drive is offline, use the work directory for both arguments
+to recover the saved paths with `clive-studio work work show session.clive --edit`.
 
 ## Make an audio master
 
