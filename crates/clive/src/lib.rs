@@ -247,7 +247,7 @@ impl Media {
             ("-bsfs", "vp9_superframe"),
             (
                 "-filters",
-                "scale pad format fps trim setpts atrim asetpts aresample aformat highpass volume acompressor alimiter amix asplit afade aeval adelay apad concat fade gblur premultiply unpremultiply astats ebur128 blackdetect freezedetect",
+                "scale pad format fps trim setpts atrim asetpts aresample aformat highpass volume acompressor alimiter amix asplit afade aeval adelay apad concat fade crop gblur premultiply unpremultiply astats ebur128 blackdetect freezedetect",
             ),
         ] {
             let listing =

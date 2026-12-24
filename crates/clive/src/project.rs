@@ -354,8 +354,8 @@ impl Edit {
             if self.audio.is_some() {
                 return Err("cards require a picture edit".into());
             }
-            if id.trim().is_empty() {
-                return Err("use a nonempty card name".into());
+            if id.trim().is_empty() || id.contains('\0') {
+                return Err("use a nonempty card name without NUL characters".into());
             }
             if self.sources.contains_key(id) {
                 return Err(format!("card {id}: name is already a source key").into());

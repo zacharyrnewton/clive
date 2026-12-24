@@ -52,10 +52,13 @@ in the local bundle's lib directory or select a rebuilt bundle using
 The build enables available decoders and parsers within these constraints.
 It checks FFmpeg's generated license before compiling. Demuxers are limited
 to selected local formats. Encoders, muxers, filters and protocols remain
-explicitly selected. Cards use the native LGPL `gblur`, `premultiply` and
-`unpremultiply` filters in the same shared build for Gaussian blur and
-alpha-aware resampling. Review the generated component lists on FFmpeg
-upgrades.
+explicitly selected. Cards use `gblur`, `premultiply` and `unpremultiply`
+in the same shared build for Gaussian blur and alpha-aware resampling.
+The Gaussian blur implementation in `libavfilter/vf_gblur.c`, `gblur.h`
+and `vf_gblur_init.h` is BSD-2-Clause, copyright 2011 Pascal Getreuer
+and 2016 Paul B Mahol. Retain the copyright notices, conditions and
+disclaimer in source and reproduce them in binary distribution materials.
+Review the generated component lists on FFmpeg upgrades.
 
 Audio production uses FFmpeg's native FLAC reader, parser and decoder,
 24-bit PCM encoder, WAV/RF64 muxer and audio filters. The synthetic

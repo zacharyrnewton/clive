@@ -1293,7 +1293,7 @@ fn cards_reopen_with_blur_alpha_fallback_and_frame_exact_reuse() -> Result<()> {
     let project = Project::load(&dir, name)?;
     for (file, preset, span) in [
         ("all.webm", Preset::CpuFallback, None),
-        ("part.webm", Preset::Preview, Some([3, 8])),
+        ("part.webm", Preset::Preview, Some([3, 9])),
     ] {
         let report = dir.create(file, |out| media.render(&project, &dir, out, preset, span))?;
         let [start, end] = span.unwrap_or([0, 9]);

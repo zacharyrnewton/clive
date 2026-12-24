@@ -280,6 +280,7 @@ impl Media {
         key: &str,
         mut output: File,
     ) -> Result<Value> {
+        self.doctor()?;
         project.edit().frames()?;
         let card = project.edit().cards.get(key).ok_or("unknown card")?;
         let inputs = project.originals(src, false);
