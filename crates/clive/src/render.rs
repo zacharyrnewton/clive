@@ -360,9 +360,14 @@ fn audio_inputs<'a>(
     }
     let (limit, constraint) = audio_input_limit(open_ranges)?;
     if peak > limit {
+        let advice = if constraint == "open-file limit" && open_ranges > 0 {
+            "Raise the open-file limit or render fewer, larger ranges"
+        } else {
+            "Reduce overlapping sounds or microphones"
+        };
         return Err(format!(
             "mix needs {peak} simultaneous audio inputs at sample {at} on the 48 kHz output clock. \
-             The {constraint} allows {limit}. Reduce overlapping sounds or microphones"
+             The {constraint} allows {limit}. {advice}"
         )
         .into());
     }
@@ -950,9 +955,9 @@ impl Media {
         let edit = project.edit();
         let wav = matches!(export, Export::Render(Preset::Wav, _));
         let preview = matches!(export, Export::Render(Preset::Preview, _));
-        let span = match export {
-            Export::Render(_, span) => span,
-            Export::Assemble(..) => None,
+        let (span, part_count) = match export {
+            Export::Render(_, span) => (span, 0),
+            Export::Assemble(_, parts) => (None, parts.len()),
         };
         if edit.audio.is_some() && !wav {
             return Err("choose wav for an audio-only edit".into());
@@ -967,10 +972,6 @@ impl Media {
         if first >= end || end > total {
             return Err("invalid output range".into());
         }
-        let ranges = match export {
-            Export::Render(..) => Vec::new(),
-            Export::Assemble(work, parts) => self.open_ranges(project, work, parts, frames)?,
-        };
         let clock = |n| if wav { n } else { edit.samples(n) };
         let inputs = project.originals(src, preview);
         let range = Range { first, end };
@@ -988,7 +989,11 @@ impl Media {
             }
         };
         let (peak_audio, mut required) =
-            audio_inputs(plan.as_ref(), &inputs.microphones, mix, ranges.len())?;
+            audio_inputs(plan.as_ref(), &inputs.microphones, mix, part_count)?;
+        let ranges = match export {
+            Export::Render(..) => Vec::new(),
+            Export::Assemble(work, parts) => self.open_ranges(project, work, parts, frames)?,
+        };
         let program = [Picture {
             source: None,
             at: 0,

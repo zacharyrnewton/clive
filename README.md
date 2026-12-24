@@ -337,6 +337,8 @@ clive-studio media work sync show.clive final.webm
 - Supply two or more parts. The first starts at frame zero. Each exclusive
   end is the next start, and the last end must equal `frames`. If a job
   times out, retry just that span or split it into smaller ranges.
+- Settle the mix before rendering. Any edit, even a gain change, creates a
+  new revision and requires rendering every part again.
 - Use explicit bounds and the same saved revision for every part. Clive
   records the bounds and a digest of the revision, edit and original
   fingerprints in the WebM. Previews, older untagged exports, gaps,

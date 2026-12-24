@@ -241,7 +241,7 @@ fn main() -> ExitCode {
                 ),
                 "assemble" => (
                     "assembly_failed",
-                    "Use ordered cpu-fallback ranges covering this revision from frame zero to the end.",
+                    "Check the reported error, mix settings, original audio and ordered cpu-fallback ranges for this revision.",
                 ),
                 "render" => (
                     "render_failed",
