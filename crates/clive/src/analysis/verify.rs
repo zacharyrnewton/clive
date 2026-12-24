@@ -58,10 +58,10 @@ impl Findings {
             && let Some(finding) = self.kinds.get_mut(kind)
             && let Some(row) = finding.examples.last_mut()
             && row["at_ms"].as_u64().is_some_and(|start| start <= ms)
-            && row["end_ms"].as_u64().is_some_and(|prev| prev >= ms)
+            && let Some(prev) = row["end_ms"].as_u64().filter(|&t| t >= ms)
         {
             finding.count += 1;
-            row["end_ms"] = json!(end);
+            row["end_ms"] = json!(end.map(|t| t.max(prev)));
         } else {
             self.add(kind, ms, || {
                 let mut row = evidence();
@@ -385,10 +385,11 @@ impl Comparison {
                 right = b[0].1;
                 b = &b[1..];
             }
-            let delta = right - left;
-            if delta.abs() <= 1.1 {
-                reported = 0.;
-            }
+            let delta = if (right - left).abs() <= 1.1 {
+                0.
+            } else {
+                right - left
+            };
             if (delta - reported).abs() <= 1.1 {
                 (updated_left, updated_right) = (false, false);
                 continue;
@@ -396,14 +397,17 @@ impl Comparison {
             updated_left |= x == at;
             updated_right |= y == at;
             if (updated_left && updated_right) || (a.is_empty() && b.is_empty()) {
+                (updated_left, updated_right) = (false, false);
+                reported = delta;
+                if delta == 0. {
+                    continue;
+                }
                 self.findings
                     .add("audio_timestamp", (at + right).round() as u64, || {
                         json!({
                             "sample_clock_ms":at,"offset_ms":right,"reference_offset_ms":left
                         })
                     });
-                reported = delta;
-                (updated_left, updated_right) = (false, false);
             }
         }
     }
