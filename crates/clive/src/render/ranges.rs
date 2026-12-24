@@ -52,13 +52,13 @@ impl Media {
         Ok(end)
     }
 
-    pub(super) fn open_ranges(
+    pub(super) fn open_ranges<'a>(
         &self,
         project: &Project,
         work: &Directory,
-        parts: &[String],
+        parts: &'a [String],
         frames: u64,
-    ) -> Result<Vec<(File, Range)>> {
+    ) -> Result<Vec<(&'a str, File, Range)>> {
         let id = project.render_id()?;
         let mut first = 0;
         let mut ranges = Vec::with_capacity(parts.len());
@@ -67,7 +67,7 @@ impl Media {
             let end = self
                 .range_end(&mut file, project.edit(), &id, first, frames)
                 .map_err(|e| format!("{name}: {e}"))?;
-            ranges.push((file, Range { first, end }));
+            ranges.push((name.as_str(), file, Range { first, end }));
             first = end;
         }
         if first != frames {
@@ -78,12 +78,12 @@ impl Media {
 
     pub(super) fn copy_ranges(
         &self,
-        ranges: Vec<(File, Range)>,
+        ranges: Vec<(&str, File, Range)>,
         rate: [u64; 2],
         frames: u64,
         mut pipe: impl Write,
     ) -> Result<()> {
-        for (file, range) in ranges {
+        for (name, file, range) in ranges {
             let mut source = Decoder::start(self.decode(file, 0).args([
                 "-copyts",
                 "-copytb",
@@ -98,11 +98,29 @@ impl Media {
                 "pipe:1",
             ]))?;
             let mut reader = BufReader::new(source.child.stdout.take().unwrap());
-            copy_packets(&mut reader, &mut pipe, rate, frames, range)?;
-            if !source.child.wait()?.success() {
+            let copied = copy_packets(&mut reader, &mut pipe, rate, frames, range);
+            drop(reader);
+            if copied.is_err() {
+                let _ = source.child.kill();
+            }
+            let status = source.child.wait()?;
+            if let Err(error) = copied {
+                if error
+                    .downcast_ref::<io::Error>()
+                    .is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe)
+                {
+                    return Err(error);
+                }
                 return Err(format!(
-                    "could not extract VP9 at frame {}: {}",
+                    "{name} from frame {}: {error} {}",
                     range.first,
+                    source.diagnostics().trim()
+                )
+                .into());
+            }
+            if !status.success() {
+                return Err(format!(
+                    "{name}: VP9 extraction failed ({status}): {}",
                     source.diagnostics().trim()
                 )
                 .into());

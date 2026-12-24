@@ -285,7 +285,7 @@ impl Media {
         }
         Ok(json!({
             "ffmpeg":"8.1.4", "input_codecs":input_codecs, "input_formats":input_formats,
-            "audio_input_limit":render::audio_input_limit()?.0,
+            "audio_input_limit":render::audio_input_limit(0)?.0,
             "presets":["preview","cpu-fallback","wav"],
             "encoders":["libvpx-vp9","libopus","pcm_s24le"], "speech_files":speech::directory().is_ok()
         }))

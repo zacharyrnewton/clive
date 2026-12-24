@@ -295,14 +295,17 @@ fn views<'a>(
         })
 }
 
-pub(crate) fn audio_input_limit() -> Result<(usize, &'static str)> {
+pub(crate) fn audio_input_limit(open_ranges: usize) -> Result<(usize, &'static str)> {
     use nix::sys::resource::{Resource, getrlimit};
     const RESERVED_FDS: usize = 24;
     const FDS_PER_INPUT: usize = 3;
     const MIN_CPU_BUDGET: usize = 24;
     let (files, _) = getrlimit(Resource::RLIMIT_NOFILE)?;
     let files = usize::try_from(files).unwrap_or(usize::MAX);
-    let descriptors = files.saturating_sub(RESERVED_FDS) / FDS_PER_INPUT;
+    let descriptors = files
+        .saturating_sub(RESERVED_FDS)
+        .saturating_sub(open_ranges)
+        / FDS_PER_INPUT;
     let cpus = std::thread::available_parallelism().map_or(1, usize::from);
     let cpu_budget = (2 * cpus).max(MIN_CPU_BUDGET);
     Ok(if descriptors < cpu_budget {
@@ -323,6 +326,7 @@ fn audio_inputs<'a>(
     plan: Option<&'a Assembly<'a>>,
     microphones: &[&'a str],
     range: Range,
+    open_ranges: usize,
 ) -> Result<(usize, BTreeSet<&'a str>)> {
     let mut required = BTreeSet::new();
     let mut program = plan.is_none();
@@ -354,7 +358,7 @@ fn audio_inputs<'a>(
             }
         }
     }
-    let (limit, constraint) = audio_input_limit()?;
+    let (limit, constraint) = audio_input_limit(open_ranges)?;
     if peak > limit {
         return Err(format!(
             "mix needs {peak} simultaneous audio inputs at sample {at} on the 48 kHz output clock. \
@@ -639,6 +643,9 @@ impl Media {
             first - origin,
             end - origin
         ));
+        if !wav {
+            cmd.args(["-r", &format!("{n}/{d}")]);
+        }
         let webm = [
             "-c:a", "libopus", "-b:a", "96k", "-ar", "48000", "-f", "webm",
         ];
@@ -721,8 +728,6 @@ impl Media {
             "-1",
             "-map_chapters",
             "-1",
-            "-r",
-            &format!("{n}/{d}"),
             "-c:v",
             "libvpx-vp9",
             "-deadline",
@@ -982,7 +987,8 @@ impl Media {
                 end: (clock(end) + LIMITER_LOOKAHEAD).min(samples),
             }
         };
-        let (peak_audio, mut required) = audio_inputs(plan.as_ref(), &inputs.microphones, mix)?;
+        let (peak_audio, mut required) =
+            audio_inputs(plan.as_ref(), &inputs.microphones, mix, ranges.len())?;
         let program = [Picture {
             source: None,
             at: 0,

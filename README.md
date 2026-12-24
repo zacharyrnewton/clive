@@ -447,7 +447,8 @@ music peaks at nine inputs. Adjacent clips without overlap share capacity.
 Clive budgets two inputs per available logical CPU with a floor of 24
 to accommodate existing mixes. The process open-file limit can lower that
 budget. Clive reserves 24 descriptors for the workspace, picture and
-encoder, then budgets three per audio input for files and pipes. This is
+encoder, plus one per range during assembly. It then budgets three per
+audio input for files and pipes. This is
 an estimate. Other processes and memory pressure can still affect a render.
 You can save and revise a project that exceeds the local budget. A render
 over budget stops before encoding and reports the limiting resource,
