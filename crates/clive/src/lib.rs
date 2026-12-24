@@ -6,6 +6,7 @@ mod speech;
 mod workspace;
 
 pub use analysis::scan::{Scan, Track};
+pub use analysis::verify::Verification;
 pub use assembly::{Clip, Cutaway, Sound};
 pub use project::{
     AudioTimeline, Batch, Change, Edit, GainPoint, MasterLimiter, Project, RevisionConflict, Shot,

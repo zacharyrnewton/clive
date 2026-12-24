@@ -1,3 +1,6 @@
+mod trace;
+pub(crate) use trace::timestamp;
+
 use crate::{
     Directory, Edit, GainPoint, MasterLimiter, Media, Project, Result,
     assembly::{Assembly, Layer, Picture},
@@ -30,7 +33,7 @@ pub(crate) struct Decoder {
 }
 
 impl Decoder {
-    fn start(command: &mut Command) -> Result<Self> {
+    pub(crate) fn start(command: &mut Command) -> Result<Self> {
         let mut child = command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -96,6 +99,25 @@ impl Decoder {
             return Err(format!("decode failed ({status}): {}", log.trim()).into());
         }
         Ok(())
+    }
+
+    pub(crate) fn next_frame(&mut self, data: &mut [u8]) -> Result<bool> {
+        let n = loop {
+            match self.child.stdout.as_mut().unwrap().read(data) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                result => break result?,
+            }
+        };
+        if n > 0 {
+            self.read(&mut data[n..])?;
+            return Ok(true);
+        }
+        let status = self.child.wait()?;
+        if !status.success() {
+            let errors = self.errors.take().unwrap().join().unwrap_or_default();
+            return Err(format!("video decode failed ({status}): {}", errors.trim()).into());
+        }
+        Ok(false)
     }
 
     fn read(&mut self, data: &mut [u8]) -> Result<()> {
@@ -176,6 +198,34 @@ struct View<'a> {
     right: Option<&'a str>,
     program: bool,
     range: Range,
+}
+
+impl View<'_> {
+    fn origin(&self, edit: &Edit, id: &str) -> Result<u64> {
+        if self.program {
+            edit.start_ms
+                .checked_add_signed(edit.sources[id].offset_ms)
+                .ok_or_else(|| "invalid camera offset".into())
+        } else {
+            Ok(0)
+        }
+    }
+
+    fn continues(&self, id: &str, program: bool, end: u64) -> bool {
+        self.program == program
+            && self.range.first == end
+            && (self.left == id || self.right == Some(id))
+    }
+}
+
+fn selection(rate: [u64; 2], first: u64, skip: u64) -> (u64, String) {
+    let [n, d] = rate;
+    let (seek_ms, trim) = camera_seek(first, rate);
+    let trim = trim + skip;
+    (
+        seek_ms,
+        format!("fps={n}/{d}:start_time=0,trim=start_frame={trim},setpts=PTS-STARTPTS"),
+    )
 }
 
 fn views<'a>(
@@ -382,7 +432,6 @@ impl Media {
     ) -> Result<Camera> {
         let source = &edit.sources[id];
         let [w, h] = edit.size;
-        let [n, d] = edit.rate;
         let center = source.center_pct.unwrap_or(50);
         let scale = format!(
             "scale={w}:{h}{matrix}:force_original_aspect_ratio=decrease:force_divisible_by=2:out_color_matrix=bt709:out_range=tv,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p"
@@ -408,11 +457,9 @@ impl Media {
             }
             camera.pixels = bytes;
         } else {
-            let (seek_ms, trim) = camera_seek(range.first, edit.rate);
+            let (seek_ms, select) = selection(edit.rate, range.first, 0);
             let start = origin_ms + seek_ms;
-            let filters = format!(
-                "fps={n}/{d}:start_time=0,trim=start_frame={trim},setpts=PTS-STARTPTS,{scale}"
-            );
+            let filters = format!("{select},{scale}");
             camera.decoder = Some(Decoder::start(self.decode_input(file, start, true).args(
                 [
                     "-map",
@@ -779,19 +826,10 @@ impl Media {
                         *e.insert(self.input_matrix(&mut file, Some(id))?)
                     }
                 };
-                let origin = if view.program {
-                    edit.start_ms
-                        .checked_add_signed(edit.sources[id].offset_ms)
-                        .ok_or("invalid camera offset")?
-                } else {
-                    0
-                };
+                let origin = view.origin(edit, id)?;
                 let mut run = view.range;
                 for next in views.clone() {
-                    if next.program != view.program
-                        || next.range.first != run.end
-                        || (next.left != id && next.right != Some(id))
-                    {
+                    if !next.continues(id, view.program, run.end) {
                         break;
                     }
                     run.end = next.range.end;

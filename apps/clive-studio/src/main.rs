@@ -23,6 +23,8 @@ const USAGE: &str = "clive-studio MEDIA_DIR WORK_DIR <command>
   align REFERENCE FILE [AT_MS]
   compare REFERENCE FILE RADIUS_MS [CENTER_MS]
   sync PROJECT EXPORT
+  trace PROJECT FRAME
+  verify PROJECT EXPORT [--range FIRST END] [--reference FILE] [--from-ms MS]
   check FILE
   frame FILE TIME_MS WIDTH OUT.png
   transcribe FILE TIME_MS LENGTH_MS OUT.srt
@@ -145,6 +147,35 @@ fn execute(args: &[String]) -> Result<Value> {
             return tools.levels(src.read_media(file)?, level.parse()?, gap.parse()?);
         }
         ("check", [file]) => return tools.check(src.read_media(file)?),
+        ("trace", [name, frame]) => {
+            return tools.trace(&Project::load(&dst, name)?, &src, frame.parse()?);
+        }
+        ("verify", [name, file, flags @ ..]) => {
+            let mut options = clive::Verification::default();
+            let mut seen = std::collections::BTreeSet::new();
+            let mut rest = flags;
+            while let Some(flag) = rest.first() {
+                if !seen.insert(flag) {
+                    return Err(format!("duplicate option {flag}").into());
+                }
+                rest = match rest {
+                    [flag, a, b, tail @ ..] if flag == "--range" => {
+                        options.range = Some([a.parse()?, b.parse()?]);
+                        tail
+                    }
+                    [flag, value, tail @ ..] if flag == "--reference" => {
+                        options.reference = Some(value);
+                        tail
+                    }
+                    [flag, value, tail @ ..] if flag == "--from-ms" => {
+                        options.from_ms = value.parse()?;
+                        tail
+                    }
+                    _ => return Err(USAGE.into()),
+                };
+            }
+            return tools.verify(&Project::load(&dst, name)?, &src, &dst, file, options);
+        }
         ("sync", [name, file]) => {
             return tools.sync(&Project::load(&dst, name)?, &src, dst.read(file)?);
         }

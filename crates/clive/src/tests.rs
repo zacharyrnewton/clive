@@ -434,6 +434,23 @@ fn assembled_picture_switches_at_output_frames_and_preserves_dialogue() -> Resul
             report["samples"],
             project.edit().samples(end) - project.edit().samples(first)
         );
+        let verified = media.verify(
+            &project,
+            &dir,
+            &dir,
+            file,
+            Verification {
+                range: span,
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(
+            verified["against_project"]["audio"]["confidence"],
+            "uncertain"
+        );
+        assert_eq!(verified["observed"]["frames"], end - first);
+        assert_eq!(verified["against_project"]["findings"], json!({}));
+        assert_eq!(verified["against_project"]["status"], "inconclusive");
         let strip = media.strip(dir.read(file)?)?;
         let frames = strip.as_chunks::<{ 640 * 4 * 3 / 2 }>().0;
         assert_eq!(frames.len() as u64, end - first);
@@ -446,6 +463,106 @@ fn assembled_picture_switches_at_output_frames_and_preserves_dialogue() -> Resul
                 _ => (false, true),
             };
             assert_eq!((f[0] > 170, f[639] > 170), expected, "{file} frame {at}");
+        }
+    }
+    let split = media.trace(&project, &dir, 2)?;
+    assert_eq!(split["layers"][0]["target_ms"], 4004.);
+    assert_eq!(split["layers"][0]["source"], "a");
+    assert_eq!(split["layers"][1]["source"], "b");
+    assert_eq!(
+        media.trace(&project, &dir, 11)?["layers"][0]["rule"],
+        "still"
+    );
+    let b_roll = media.trace(&project, &dir, 19)?;
+    assert_eq!(b_roll["program"], false);
+    assert_eq!(b_roll["layers"][0]["source"], "b");
+    assert_eq!(b_roll["layers"][0]["frame_from_decoder_start"], 2);
+    assert!(media.trace(&project, &dir, 27).is_err());
+    let raw = run(media
+        .decode(dir.read("all.webm")?, 0)
+        .args(["-an", "-f", "rawvideo", "pipe:1"]))?;
+    dir.create("faults.webm", |out| {
+        let mut encoder = media
+            .tool("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "rawvideo",
+                "-pixel_format",
+                "yuv420p",
+                "-video_size",
+                "640x360",
+                "-framerate",
+                "30000/1001",
+                "-colorspace",
+                "bt709",
+                "-i",
+                "pipe:0",
+                "-vf",
+                "setpts='PTS+gte(N,18)'",
+                "-fps_mode",
+                "passthrough",
+                "-c:v",
+                "libvpx-vp9",
+                "-f",
+                "webm",
+                "fd:",
+            ])
+            .stdout(out)
+            .stdin(Stdio::piped())
+            .spawn()?;
+        let mut pipe = encoder.stdin.take().unwrap();
+        let frames = raw.as_chunks::<{ 640 * 360 * 3 / 2 }>().0;
+        for i in 0..26 {
+            let source = match i {
+                2 => 1,
+                7 => 8,
+                12..=14 => 0,
+                18.. => i + 1,
+                _ => i,
+            };
+            pipe.write_all(&frames[source])?;
+        }
+        drop(pipe);
+        assert!(encoder.wait()?.success());
+        Ok(())
+    })?;
+    let faults = media.verify(
+        &project,
+        &dir,
+        &dir,
+        "faults.webm",
+        Verification {
+            reference: Some("all.webm"),
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(
+        faults["observed"]["timing"]["discontinuity"]["examples"][0]["frame"], 18,
+        "{faults}"
+    );
+    for basis in ["against_project", "against_reference"] {
+        let evidence = &faults[basis];
+        assert_eq!(evidence["status"], "differences");
+        assert_eq!(evidence["frame_delta"], -1);
+        assert_eq!(evidence["compared_frames"], 26);
+        assert_eq!(
+            evidence["findings"]["picture_or_camera_mismatch"]["count"], 5,
+            "{faults}"
+        );
+        assert_eq!(evidence["audio"]["confidence"], "unavailable");
+        for (kind, frame) in [
+            ("possible_duplicate", 2),
+            ("missing_cut", 2),
+            ("unexpected_cut", 3),
+            ("possible_missing_frame", 7),
+            ("picture_or_camera_mismatch", 2),
+        ] {
+            assert_eq!(
+                evidence["findings"][kind]["examples"][0]["frame"], frame,
+                "{faults}"
+            );
         }
     }
     dir.create("mix.wav", |out| {
@@ -510,6 +627,10 @@ fn switching_to_a_held_frame_keeps_it_until_the_next_timestamp() -> Result<()> {
     }))?;
     media.change(&dir, &dir, "held.clive", 0, Change::Apply(edit), false)?;
     let project = Project::load(&dir, "held.clive")?;
+    for (frame, ms) in [(80, 0.), (89, 0.), (90, 4004.)] {
+        let trace = media.trace(&project, &dir, frame)?;
+        assert_eq!(trace["layers"][0]["source_ms"], ms);
+    }
     for (name, preset, span) in [
         ("full.webm", Preset::CpuFallback, None),
         ("slice.webm", Preset::Preview, Some([80, 100])),
@@ -1057,6 +1178,36 @@ fn audio_master_from_staggered_originals() -> Result<()> {
         full[157003 * 4..180008 * 4]
     );
     let project = Project::load(&dir, name)?;
+    let clean = media.verify(&project, &dir, &dir, "full.wav", Verification::default())?;
+    assert_eq!(clean["against_project"]["status"], "consistent", "{clean}");
+    let mut damaged: Vec<_> = full
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(f32::from_le_bytes)
+        .collect();
+    damaged[192000..240000].fill(0.);
+    damaged[144000..].rotate_right(1440);
+    record("damaged.wav", &["-c:a", "pcm_s24le", "-f", "wav"], &damaged)?;
+    let report = media.verify(
+        &project,
+        &dir,
+        &dir,
+        "damaged.wav",
+        Verification {
+            from_ms: 4200,
+            ..Default::default()
+        },
+    )?;
+    let evidence = &report["against_project"];
+    assert_eq!(evidence["audio"]["drift_ms"], 30.0, "{report}");
+    assert_eq!(evidence["findings"]["lag_jump"]["count"], 1);
+    let silent = &evidence["findings"]["unexpected_silence"];
+    assert_eq!(silent["examples"].as_array().unwrap().len(), 1);
+    assert!(silent["count"].as_u64().unwrap() > 5);
+    assert_eq!(silent["examples"][0]["at_ms"], 4200);
+    assert!((5000..=5040).contains(&silent["examples"][0]["end_ms"].as_u64().unwrap()));
     let sync = media.sync(&project, &dir, dir.read("full.wav")?)?;
     for id in ["a", "b"] {
         assert!(

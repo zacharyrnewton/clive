@@ -1,4 +1,5 @@
 pub(crate) mod scan;
+pub(crate) mod verify;
 
 use crate::{Directory, Media, Project, Result, run};
 use serde_json::{Value, json};
@@ -57,7 +58,11 @@ fn rms(block: &[f32]) -> f64 {
 
 impl Media {
     pub(crate) fn waveform(&self, source: File) -> Result<Vec<f32>> {
-        let raw = run(self.decode(source, 0).args([
+        Self::decode_wave(&mut self.decode(source, 0))
+    }
+
+    fn decode_wave(command: &mut std::process::Command) -> Result<Vec<f32>> {
+        let raw = run(command.args([
             "-t",
             "7201",
             "-map",
@@ -323,15 +328,19 @@ const STEP: usize = HZ / 100;
 fn loud_windows(a: &[f32], first: usize, end: usize) -> impl Iterator<Item = usize> + '_ {
     (first..end).step_by(HZ * 60).filter_map(move |start| {
         let stop = (start + HZ * 60).min(end);
-        let (i, level) = a[start..stop]
-            .as_chunks::<WINDOW>()
-            .0
-            .iter()
-            .map(|x| rms(x))
-            .enumerate()
-            .max_by(|x, y| x.1.total_cmp(&y.1))?;
+        let (i, level) = loudest::<WINDOW>(&a[start..stop])?;
         (level >= 1e-5).then_some(start + i * WINDOW)
     })
+}
+
+fn loudest<const N: usize>(samples: &[f32]) -> Option<(usize, f64)> {
+    samples
+        .as_chunks::<N>()
+        .0
+        .iter()
+        .map(|x| rms(x))
+        .enumerate()
+        .max_by(|x, y| x.1.total_cmp(&y.1))
 }
 
 fn best_match(block: &[f32], b: &[f32], center: usize, radius: usize) -> (usize, f64) {
