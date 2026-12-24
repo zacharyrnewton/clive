@@ -130,7 +130,16 @@ impl Recording {
             } else {
                 None
             };
-            let wave = Media::decode_wave(&mut cmd)?;
+            let wave = Media::decode_wave(cmd.args([
+                "-map",
+                "0:a:0",
+                "-af",
+                "aresample=8000:async=1:first_pts=0",
+                "-ac",
+                "1",
+                "-f",
+                "f32le",
+            ]))?;
             if !wave.iter().all(|x| x.is_finite()) {
                 return Err("non-finite waveform".into());
             }

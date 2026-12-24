@@ -27,6 +27,127 @@ use std::{
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+#[derive(Clone, Copy)]
+struct VideoInput {
+    matrix: &'static str,
+    time_base: [u32; 2],
+    origin_us: i64,
+    origin_fraction_us: [i128; 2],
+    decoder_start_us: i64,
+}
+
+fn origin_us(meta: &Value) -> Result<i64> {
+    let start = meta["format"]["start_time"].as_str().unwrap_or("0.000000");
+    let (seconds, micros) = start
+        .split_once('.')
+        .filter(|(_, fraction)| fraction.len() == 6 && fraction.bytes().all(|b| b.is_ascii_digit()))
+        .ok_or("expected container start in seconds with six decimal places")?;
+    Ok(format!("{seconds}{micros}").parse()?)
+}
+
+fn stream_start_us(stream: &Value, origin: i64) -> Result<i64> {
+    let (Some(pts), Some(base)) = (stream["start_pts"].as_i64(), time_base(stream)) else {
+        return Ok(origin);
+    };
+    let [num, den] = base.map(i128::from);
+    Ok(nearest_tick(i128::from(pts) * num * 1_000_000, den).try_into()?)
+}
+
+fn decoder_start_us(meta: &Value, stream: &Value, origin: i64) -> Result<i64> {
+    match meta["format"]["format_name"].as_str() {
+        Some("mpegts" | "mpeg" | "ogg") if !meta["format"]["start_time"].is_null() => {
+            stream_start_us(stream, origin)
+        }
+        _ => Ok(origin),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct AudioClock {
+    delay_us: i64,
+    seek: AudioSeek,
+}
+
+#[derive(Clone, Copy)]
+enum AudioSeek {
+    Direct,
+    FromStart,
+    VideoIndex { start_us: i64, preroll_s: i64 },
+}
+
+impl AudioClock {
+    fn configure(self, cmd: &mut Command, start_ms: i64) -> i64 {
+        let seek = match self.seek {
+            AudioSeek::Direct => start_ms,
+            AudioSeek::FromStart => 0,
+            AudioSeek::VideoIndex {
+                start_us,
+                preroll_s,
+            } => {
+                let earlier = (start_ms / 1000 - preroll_s).max(0) * 1000;
+                if earlier * 1000 < start_us {
+                    0
+                } else {
+                    earlier
+                }
+            }
+        };
+        if seek > 0 {
+            cmd.args(["-ss", &format!("{seek}ms")]);
+        }
+        if self.delay_us > seek * 1000 {
+            cmd.args(["-itsoffset", &format!("{}us", self.delay_us - seek * 1000)]);
+        }
+        seek
+    }
+
+    fn mono_filter(hz: usize, trim: i64) -> String {
+        let mut filter =
+            format!("aresample={hz}:async=1:first_pts=0:min_comp=0,aformat=channel_layouts=mono");
+        if trim < 0 {
+            filter.push_str(&format!(",adelay={}S", -trim));
+        } else if trim > 0 {
+            filter.push_str(&format!(",atrim=start_sample={trim},asetpts=PTS-STARTPTS"));
+        }
+        filter
+    }
+}
+
+fn time_base(stream: &Value) -> Option<[u32; 2]> {
+    let (num, den) = stream["time_base"].as_str()?.split_once('/')?;
+    let base = [num.parse().ok()?, den.parse().ok()?];
+    (!base.contains(&0)).then_some(base)
+}
+
+fn audio_preroll_s(meta: &Value) -> u32 {
+    meta["streams"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|stream| stream["codec_type"] == "video")
+        .filter_map(time_base)
+        .map(|[num, den]| num.div_ceil(den))
+        .max()
+        .unwrap_or(1)
+}
+
+fn nearest_tick(value: i128, unit: i128) -> i128 {
+    (value.abs() + unit / 2) / unit * value.signum()
+}
+
+fn origin_fraction_us(streams: &[Value], origin_us: i64) -> [i128; 2] {
+    let origin = i128::from(origin_us);
+    streams
+        .iter()
+        .filter_map(|stream| {
+            let [num, den] = time_base(stream)?.map(i128::from);
+            let start = i128::from(stream["start_pts"].as_i64()?) * num * 1_000_000;
+            (nearest_tick(start, den) == origin).then_some([start - origin * den, den])
+        })
+        .min_by(|[a, b], [c, d]| (a * d).cmp(&(c * b)))
+        .unwrap_or([0, 1])
+}
+
 /// Local inspection and editing operations backed by a verified media bundle.
 pub struct Media {
     root: PathBuf,
@@ -152,7 +273,7 @@ impl Media {
     pub fn probe(&self, source: File) -> Result<Value> {
         let entries = concat!(
             "format=duration,start_time,size,format_name:format_tags=CLIVE_RANGE:",
-            "stream=index,codec_type,codec_name,width,height,pix_fmt,start_time,duration,",
+            "stream=index,codec_type,codec_name,width,height,pix_fmt,start_time,start_pts,duration,",
             "time_base,r_frame_rate,avg_frame_rate,sample_rate,channels,nb_frames,duration_ts,bits_per_sample,bits_per_raw_sample,",
             "color_space,color_range,color_transfer,color_primaries,sample_aspect_ratio,field_order"
         );
@@ -235,6 +356,77 @@ impl Media {
                 ""
             },
         )
+    }
+
+    fn audio_clock(meta: &Value) -> Result<AudioClock> {
+        let format = &meta["format"];
+        let origin = origin_us(meta)?;
+        let streams = meta["streams"].as_array().ok_or("missing streams")?;
+        let audio = streams
+            .iter()
+            .find(|s| s["codec_type"] == "audio")
+            .ok_or("missing audio stream")?;
+        let delay_us = decoder_start_us(meta, audio, origin)?
+            .checked_sub(origin)
+            .ok_or("invalid audio start")?;
+        let mut seek = AudioSeek::Direct;
+        let name = format["format_name"].as_str().unwrap_or_default();
+        if name == "matroska,webm" {
+            seek = AudioSeek::FromStart;
+        } else if name == "avi" || name.starts_with("mov,") {
+            let mut latest = None;
+            for video in streams.iter().filter(|s| s["codec_type"] == "video") {
+                let start = stream_start_us(video, origin)?
+                    .checked_sub(origin)
+                    .ok_or("invalid video start")?;
+                latest = latest.max(Some(start));
+            }
+            if let Some(start_us) = latest {
+                seek = AudioSeek::VideoIndex {
+                    start_us,
+                    preroll_s: i64::from(audio_preroll_s(meta)),
+                };
+            }
+        }
+        Ok(AudioClock { delay_us, seek })
+    }
+
+    fn mono_decoder(&self, mut source: File, start_ms: u64, hz: usize) -> Result<Command> {
+        if start_ms > i64::MAX as u64 / 1000 {
+            return Err("audio start exceeds the decoder clock".into());
+        }
+        let clock = Self::audio_clock(&self.probe_and_rewind(&mut source)?)?;
+        let mut cmd = self.decoder(source);
+        let seek = clock.configure(&mut cmd, start_ms as i64);
+        let trim = (start_ms as i64 - seek) * (hz as i64 / 1000);
+        cmd.args([
+            "-i",
+            "fd:",
+            "-map",
+            "0:a:0",
+            "-af",
+            &AudioClock::mono_filter(hz, trim),
+            "-f",
+            "f32le",
+        ]);
+        Ok(cmd)
+    }
+
+    fn video_input(&self, source: &mut File, camera: &str) -> Result<VideoInput> {
+        let meta = self.probe_and_rewind(source)?;
+        let streams = meta["streams"].as_array().ok_or("missing streams")?;
+        let video = streams
+            .iter()
+            .find(|s| s["codec_type"] == "video")
+            .ok_or("missing video stream")?;
+        let origin_us = origin_us(&meta)?;
+        Ok(VideoInput {
+            time_base: time_base(video).ok_or("invalid video time base")?,
+            decoder_start_us: decoder_start_us(&meta, video, origin_us)?,
+            origin_us,
+            origin_fraction_us: origin_fraction_us(streams, origin_us),
+            matrix: Self::picture_matrix(&meta, Some(camera))?,
+        })
     }
 
     /// Verify the bundle and report input formats, audio and video codecs,

@@ -180,7 +180,11 @@ impl Media {
             return Err("use a zero-based offset below 8192 and 1..64 rows".into());
         }
         let before = stamp(&source)?;
-        let key = serde_json::to_vec(&("scan-v5", &before, track, range))?;
+        let version = match track {
+            Track::Video => "scan-v5",
+            Track::Audio { .. } => "scan-v6",
+        };
+        let key = serde_json::to_vec(&(version, &before, track, range))?;
         let name = format!("scan-{:x}.cache", Sha256::digest(key));
         let prior = cache.map(|work| cached(work, &name)).transpose()?.flatten();
         let hit = prior.is_some();
@@ -235,7 +239,12 @@ impl Media {
             ]);
             return cmd;
         }
-        let mut seek = range.start_ms.saturating_sub(1000);
+        let lead = if audio {
+            crate::audio_preroll_s(meta)
+        } else {
+            1
+        };
+        let mut seek = range.start_ms.saturating_sub(u64::from(lead) * 1000);
         let before_picture = meta["streams"].as_array().is_some_and(|streams| {
             streams.iter().any(|s| {
                 s["codec_type"] == "video"

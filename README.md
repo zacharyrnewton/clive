@@ -158,7 +158,8 @@ Measurements stop at EOF. An empty range or missing stream is an error.
   1 ms is treated as continuous after the first packet. Opposite channel
   polarities can cancel.
 
-Scans seek with a one-second lead-in. To preserve timing, Clive decodes
+Scans seek with a one-second lead-in. Audio scans extend it to cover
+at least one video tick. To preserve timing, Clive decodes
 MPEG-TS, MPEG-PS and Ogg from the beginning and does the same for
 Matroska and WebM audio. Audio scans also start decoding at zero when
 the seek point precedes the first picture. Late ranges can take longer
@@ -555,20 +556,36 @@ undo stack, use the current revision from `show`, for example
 
 - Times are integer milliseconds on a common source clock. Ranges include
   their start and exclude their end. A positive source `offset_ms` reads
-  later in that file for **both** picture and sound. Cuts and omissions
-  round to the nearest frame relative to the program start. Sample
-  positions round from absolute frame boundaries at 48 kHz. Ties round up.
-  Picture timestamps round to the output frame grid. A frame captured
-  before `start_ms + offset_ms` can still be on screen at the start of the
-  edit. For example, a slide held from 0 to 4 seconds remains visible for
-  the first three seconds of a cut starting at 1 second.
-  Preview indices refer to output frames after omissions.
+  later in that file for **both** picture and sound by default.
+- To advance a microphone by 25 ms without moving the picture, use
+  `"a": {"file": "left.mp4", "gain_db": 2, "audio_offset_ms": 25}`
+  in the `apply` example above. This reads 1,200 samples later at 48 kHz.
+  `audio_offset_ms` replaces the source's `offset_ms` for the microphone.
+  With `offset_ms` of 33, use 58 for the same 25 ms advance or 0 to read
+  audio from the unshifted program clock. Use a negative value to read
+  earlier. Each stream must cover its own shifted range. This setting
+  requires a picture program and source `gain_db`. Named originals and
+  connected sounds still use their own clocks.
+- Cuts and omissions round to the nearest frame relative to the program
+  start. Sample positions round from absolute frame boundaries at 48 kHz.
+  Ties round up.
+  Clive rounds presentation timestamps to the output grid, including
+  variable-rate input. Use `[30, 1]` for 30 fps and `[30000, 1001]` for
+  the fractional rate. A frame captured before `start_ms + offset_ms` can
+  still be on screen at the start of the edit. For example, a slide held
+  from 0 to 4 seconds remains visible for the first three seconds of a
+  cut starting at 1 second.
+  Preview indices refer to output frames after omissions. If the exact
+  clock for a seek would exceed FFmpeg's 32-bit time base limit, Clive
+  keeps the original seek rounding to the nearest source tick.
   Validation checks decoder availability and coverage through the rounded end of
   the edit. A stream may start later than its container. For example, if
   video begins 7 ms late and its offset is zero, set `start_ms` and the
   first shot to at least 7 ms. When a stream has no duration, as in many
   Matroska files, Clive uses the container duration. A short stream may
-  fail during render.
+  fail during render. For Matroska and WebM, Clive counts audio samples
+  from the start of the file to avoid rounded seek timestamps. This can
+  make late excerpts slower to render or transcribe.
 - Clive assigns each shot a unique ID. Set the first shot's `at_ms` to
   `start_ms`. Omit up to 32 disjoint interior intervals, leaving at least
   one frame between them. Move any switches inside an omission to a kept
@@ -761,9 +778,12 @@ release-mode timings for two synthetic 1280 × 720 cameras, moving markers
 and independent 440 Hz and 880 Hz tones. The test decodes the export and
 two previews to check source offsets, seek accuracy, shot boundaries, both
 sides of the split, chroma values, tone placement, microphone lag and
-sample count. The audio benchmark generates staggered stereo FLAC and AAC
-in MP4 plus a WAV reference with a separate tone. It checks offset evidence
-across a cut, overlapping signals, gain changes, exact samples, a preview
+sample count. A numbered 30 fps fixture includes a held frame, staggered
+stream starts, a 25 ms microphone adjustment and sample markers. It checks
+a cut and a seek at 30000/1001 fps. The audio benchmark generates
+staggered stereo FLAC and AAC in MP4 plus a WAV reference with a separate
+tone. It checks offset evidence across a cut, overlapping signals,
+gain changes, exact samples, a preview
 across the join, a revised mix and a repeat render after undo. Assembly
 tests check cutaway boundaries, unchanged dialogue under B-roll,
 crossfades, ducking and exact preview samples. They also exercise a late
