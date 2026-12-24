@@ -618,8 +618,10 @@ the prediction and export. Use an independent reference for that check.
   Low motion can hide a duplicated frame or a switch between similar views.
 - Clive checks audio timestamps against sample progression before resampling
   (1.1 ms tolerance). It compares cumulative offsets directly with the
-  reference before filtering individual gaps. Allow up to 22 ms for
-  unmatched packet boundaries between codecs. For audio gaps,
+  reference before filtering individual gaps. When packet sizes differ,
+  Clive waits for both clocks to advance or reach the end. It reports
+  changes above 1.1 ms in the relative offset. Shorter discrepancies
+  between packet boundaries can go undetected. For audio gaps,
   `at_ms` marks the expected playback boundary including prior jumps,
   `pts_ms` the next observed timestamp and `sample_clock_ms` the decoded
   sample position before timestamp compensation. Mono 8 kHz lengths
@@ -639,7 +641,7 @@ the prediction and export. Use an independent reference for that check.
 - Findings count affected frames or audio windows and include up to five
   examples per kind. Consecutive picture mismatches or silence and sound
   changes share an example with an exclusive `end_ms` (null when the
-  final picture has no following timestamp). Rerun with `--from-ms` to
+  next timestamp is missing or moves backward). Rerun with `--from-ms` to
   see later examples while retaining full counts. Times and frame indices
   start at zero in the export. For a project mismatch, add the trim start to
   `baseline_frame` before calling `trace`. The export frame can differ

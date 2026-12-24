@@ -53,9 +53,11 @@ impl Findings {
         end: Option<u64>,
         evidence: impl FnOnce() -> Value,
     ) {
+        let end = end.filter(|&t| t >= ms);
         if ms >= self.from_ms
             && let Some(finding) = self.kinds.get_mut(kind)
             && let Some(row) = finding.examples.last_mut()
+            && row["at_ms"].as_u64().is_some_and(|start| start <= ms)
             && row["end_ms"].as_u64().is_some_and(|prev| prev >= ms)
         {
             finding.count += 1;
@@ -370,8 +372,8 @@ impl Comparison {
         }
         let next = |rows: &[(f64, f64)]| rows.first().map_or(f64::INFINITY, |v| v.0);
         let (mut left, mut right) = (0_f64, 0_f64);
-        let mut since = None;
-        let mut reported = false;
+        let mut reported = 0_f64;
+        let (mut updated_left, mut updated_right) = (false, false);
         while !a.is_empty() || !b.is_empty() {
             let (x, y) = (next(a), next(b));
             let at = x.min(y);
@@ -383,20 +385,25 @@ impl Comparison {
                 right = b[0].1;
                 b = &b[1..];
             }
-            if (left - right).abs() <= 1.1 {
-                since = None;
-                reported = false;
+            let delta = right - left;
+            if delta.abs() <= 1.1 {
+                reported = 0.;
+            }
+            if (delta - reported).abs() <= 1.1 {
+                (updated_left, updated_right) = (false, false);
                 continue;
             }
-            let start = *since.get_or_insert(at);
-            if !reported && (x == y || next(a).min(next(b)) - start > 22.) {
+            updated_left |= x == at;
+            updated_right |= y == at;
+            if (updated_left && updated_right) || (a.is_empty() && b.is_empty()) {
                 self.findings
                     .add("audio_timestamp", (at + right).round() as u64, || {
                         json!({
                             "sample_clock_ms":at,"offset_ms":right,"reference_offset_ms":left
                         })
                     });
-                reported = true;
+                reported = delta;
+                (updated_left, updated_right) = (false, false);
             }
         }
     }
