@@ -102,10 +102,12 @@ impl AudioClock {
     }
 
     fn mono_filter(hz: usize, trim: i64, input: usize) -> String {
-        let steady = "lte(abs(PTS-N-ld(0)),SR/1000)";
-        let confidence = format!("st(1,if({steady},min(5,ld(1)+1),4*eq(ld(1),5)))");
+        let step = "abs(PTS-N-ld(0))";
+        let confirm_twice = format!("lt({step},S)*lte(2*S,SR/10)");
+        let confidence =
+            format!("st(1,if(lte({step},SR/1000),min(5,ld(1)+1),eq(ld(1),5)*(4-{confirm_twice})))");
         let accept_offset = "eq(N,0)+eq(ld(1),5)+gte(abs(ld(0)-ld(2)),SR/10)";
-        let smoothed_offset = "ld(2)+(ld(0)-ld(2))*min(1,S/SR)*lt(ld(1),4)";
+        let smoothed_offset = "ld(2)+(ld(0)-ld(2))*min(1,S/SR)*lt(ld(1),3)";
         let align = format!("aresample={hz}:async=1:first_pts=0:min_comp=0");
         let mut filter = format!(
             "asplit[signal{input}][clock{input}];\
