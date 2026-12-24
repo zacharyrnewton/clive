@@ -1098,6 +1098,9 @@ fn multicam_render_and_preview() -> Result<()> {
         let streams = &meta["streams"];
         assert_eq!(streams[0]["codec_name"], "vp9");
         assert_eq!(streams[0]["avg_frame_rate"], "30000/1001");
+        for tag in ["color_space", "color_primaries", "color_transfer"] {
+            assert_eq!(streams[0][tag], "bt709", "{tag} in {file}");
+        }
         assert_eq!(streams[1]["codec_name"], "aac");
         assert_eq!(
             streams[1]["duration_ts"],
@@ -1485,8 +1488,8 @@ fn audio_master_from_staggered_originals() -> Result<()> {
         assert_eq!(report["samples"], reference.len());
         assert_eq!(report["export"]["audio_kbps"], kbps);
         assert_eq!(
-            media.check(dir.read(file)?)?["samples"],
-            report["decoded_samples"]
+            &media.check(dir.read(file)?)?["samples"],
+            report.get("decoded_samples").unwrap_or(&report["samples"])
         );
         Ok(streams[0]["bit_rate"].as_str().unwrap().parse()?)
     };
@@ -1531,16 +1534,18 @@ fn audio_master_from_staggered_originals() -> Result<()> {
     assert!(silent["count"].as_u64().unwrap() > 5);
     assert_eq!(silent["examples"][0]["at_ms"], 4200);
     assert!((5000..=5040).contains(&silent["examples"][0]["end_ms"].as_u64().unwrap()));
-    let sync = media.sync(&project, &dir, dir.read("full.wav")?)?;
-    for id in ["a", "b"] {
-        assert!(
-            sync["microphones"][id][0]["lag_samples"]
-                .as_i64()
-                .unwrap()
-                .abs()
-                <= 6,
-            "{sync}"
-        );
+    for file in ["full.wav", "large.m4a"] {
+        let sync = media.sync(&project, &dir, dir.read(file)?)?;
+        for id in ["a", "b"] {
+            assert!(
+                sync["microphones"][id][0]["lag_samples"]
+                    .as_i64()
+                    .unwrap()
+                    .abs()
+                    <= 6,
+                "{file} {sync}"
+            );
+        }
     }
     let mut next = project.edit().clone();
     next.sources.get_mut("a").unwrap().gain_points.clear();

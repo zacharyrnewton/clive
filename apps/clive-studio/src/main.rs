@@ -63,8 +63,12 @@ fn render_options(name: &str, tail: &[String]) -> Result<(Export, Option<[u64; 2
         "h264" => return Err("H.264 encoding is unavailable. The mp4 preset uses VP9".into()),
         _ => return Err("choose preview, cpu-fallback, wav, mp4 or m4a".into()),
     };
+    let endpoint = |s: &str| {
+        s.parse()
+            .map_err(|_| "provide both range endpoints as nonnegative integers")
+    };
     let (span, mut options) = match tail {
-        [a, b, rest @ ..] if !a.starts_with("--") => (Some([a.parse()?, b.parse()?]), rest),
+        [a, b, rest @ ..] if !a.starts_with('-') => (Some([endpoint(a)?, endpoint(b)?]), rest),
         _ => (None, tail),
     };
     let (mut crf, mut kbps) = (None, None);

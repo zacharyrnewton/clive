@@ -388,6 +388,8 @@ missing, `unavailable_presets` identifies the missing bundle component.
 Input codec support does not imply an encoder. The bundle cannot encode
 H.264 or MP3. Check that the destination accepts **VP9 in MP4** before
 choosing `mp4`. Use `m4a` for a podcast player that accepts AAC.
+Both formats store the playback index at the end. For playback before
+a download finishes, use a host that supports HTTP range requests.
 
 | Preset | Output | Default VP9 CRF | Audio at 48 kHz |
 | --- | --- | --- | --- |
@@ -418,8 +420,9 @@ bit rates, and `check` for decoded counts and loudness.
 
 Clive verifies the AAC track duration in 48 kHz ticks against the requested
 `samples`. Decoders may include up to 1,023 samples of final AAC frame
-padding. In that case compare `check.samples` with the render report's
-`decoded_samples`. Use WAV for exact decoded sample cuts.
+padding. Compare the `samples` count from `check` with `decoded_samples`
+in the render report when present, otherwise with `samples`. Use WAV for
+exact decoded sample cuts.
 
 ## Assemble an episode
 

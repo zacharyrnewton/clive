@@ -525,12 +525,12 @@ impl Media {
             }
         }
         for (option, required) in [
-            ("-encoders", "pcm_f32le"),
+            ("-encoders", "pcm_f32le pcm_s16le"),
             (
                 "-demuxers",
                 "mov matroska mp3 flac wav aiff caf ogg avi mxf mpegts ivf f32le",
             ),
-            ("-muxers", "f32le ivf"),
+            ("-muxers", "f32le null ivf"),
             ("-bsfs", ""),
             (
                 "-filters",
