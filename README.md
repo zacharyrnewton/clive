@@ -583,9 +583,11 @@ undo stack, use the current revision from `show`, for example
   video begins 7 ms late and its offset is zero, set `start_ms` and the
   first shot to at least 7 ms. When a stream has no duration, as in many
   Matroska files, Clive uses the container duration. A short stream may
-  fail during render. For Matroska and WebM, Clive counts audio samples
-  from the start of the file to avoid rounded seek timestamps. This can
-  make late excerpts slower to render or transcribe.
+  fail during render. Clive preserves the initial audio delay and uses
+  packet timestamps to correct gaps or overlaps larger than 1 ms.
+  For Matroska and WebM it decodes audio from the start of the file to
+  avoid rounded seek timestamps. Late excerpts can take longer to render
+  or transcribe.
 - Clive assigns each shot a unique ID. Set the first shot's `at_ms` to
   `start_ms`. Omit up to 32 disjoint interior intervals, leaving at least
   one frame between them. Move any switches inside an omission to a kept
