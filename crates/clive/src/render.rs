@@ -717,6 +717,16 @@ impl Media {
                 if cameras.contains_key(id) {
                     continue;
                 }
+                if let Some(card) = edit.cards.get(id) {
+                    let pixels = self.card_frame(inputs, card)?;
+                    let camera = Camera {
+                        decoder: None,
+                        pixels,
+                        center: 50,
+                    };
+                    cameras.insert(id, (view.range.end, camera));
+                    continue;
+                }
                 let mut file = inputs.open(id)?;
                 let matrix = match matrices.entry(id) {
                     std::collections::btree_map::Entry::Occupied(e) => *e.get(),
@@ -818,7 +828,11 @@ impl Media {
         let views = views(edit, pieces, range);
         let mut peak_picture = 0;
         for view in views.clone() {
-            required.insert(view.left);
+            if let Some(card) = edit.cards.get(view.left) {
+                required.extend(card.assets());
+            } else {
+                required.insert(view.left);
+            }
             required.extend(view.right);
             peak_picture = peak_picture.max(1 + usize::from(view.right.is_some()));
         }

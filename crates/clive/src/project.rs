@@ -107,6 +107,9 @@ pub struct Edit {
     #[serde(default, skip_serializing_if = "is_default")]
     pub end_ms: u64,
     pub sources: BTreeMap<String, Source>,
+    /// Named compositions available as silent storyline pictures.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cards: BTreeMap<String, crate::Card>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shots: Vec<Shot>,
     #[serde(default)]
@@ -175,6 +178,10 @@ pub struct Batch {
 }
 
 /// Replace the complete edit or restore a saved edit as a new revision.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one command per edit, no collection of changes"
+)]
 pub enum Change {
     Apply(Edit),
     Undo,
@@ -342,6 +349,12 @@ impl Edit {
         };
         if self.storyline.is_none() && self.fade_ms > samples / 96 {
             return Err("fades overlap after cuts".into());
+        }
+        for (id, card) in &self.cards {
+            if self.audio.is_some() || id.trim().is_empty() || self.sources.contains_key(id) {
+                return Err("use distinct card names in a picture edit".into());
+            }
+            card.validate(self).map_err(|e| format!("card {id}: {e}"))?;
         }
         if self.sources.is_empty() {
             return Err("include at least one source".into());
@@ -569,11 +582,12 @@ impl Snapshot {
             .iter()
             .map(|(key, source)| (&source.file, key))
             .collect();
-        let angles: BTreeSet<_> = self
+        let angles: BTreeSet<&str> = self
             .edit
             .shots
             .iter()
-            .flat_map(|shot| std::iter::once(&shot.angle).chain(&shot.right))
+            .flat_map(|shot| std::iter::once(shot.angle.as_str()).chain(shot.right.as_deref()))
+            .chain(self.edit.cards.values().flat_map(crate::Card::assets))
             .collect();
         for (id, s) in &self.edit.sources {
             let mut file = s.open(dir, id)?;
@@ -598,7 +612,7 @@ impl Snapshot {
             };
             let streams_needed = [
                 ("audio", s.gain_db.is_some(), coverage("audio")),
-                ("video", angles.contains(id), coverage("video")),
+                ("video", angles.contains(id.as_str()), coverage("video")),
             ];
             if !streams_needed
                 .iter()
@@ -937,6 +951,15 @@ impl Media {
             report["range_ms"] = json!([new.start_ms, new.end_ms]);
             report["size"] = json!(new.size);
             report["rate"] = json!(new.rate);
+        }
+        if !new.cards.is_empty() || (expected != 0 && !old.cards.is_empty()) {
+            report["cards"] = json!(new.cards);
+            report["font_fallbacks"] = json!(
+                new.cards
+                    .values()
+                    .flat_map(crate::Card::fallbacks)
+                    .collect::<BTreeSet<_>>()
+            );
         }
         if new.storyline.is_some() || (expected != 0 && old.storyline.is_some()) {
             report["storyline"] = json!(new.storyline);

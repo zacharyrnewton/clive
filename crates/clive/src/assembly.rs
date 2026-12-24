@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// A range of the cut program or a named original. Units are output frames
+/// A range of the cut program, a named original or a card. Units are output frames
 /// for picture edits and 48 kHz samples for audio edits.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -24,7 +24,7 @@ pub struct Clip {
     pub sounds: Vec<Sound>,
 }
 
-/// Replace picture for a range of a named original at a clip-local frame.
+/// Replace picture with a named original or card at a clip-local frame.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Cutaway {
@@ -169,7 +169,11 @@ impl Edit {
             let stop = clock(end);
             let from = clip.range[0];
             plan.ranges.push([cursor, end]);
-            if let Some(key) = raw {
+            if let Some(key) = raw.filter(|key| self.cards.contains_key(*key)) {
+                if from != 0 || clip.gain_db.is_some() {
+                    return Err(format!("card {key} starts at frame zero and has no sound").into());
+                }
+            } else if let Some(key) = raw {
                 let s = source(key)?;
                 if video {
                     plan.require(key, "video", clip.range);
@@ -227,8 +231,14 @@ impl Edit {
                     )
                     .into());
                 }
-                source(&b.source)?;
-                plan.require(&b.source, "video", b.frames);
+                if self.cards.contains_key(&b.source) {
+                    if b.frames[0] != 0 {
+                        return Err("card ranges start at frame zero".into());
+                    }
+                } else {
+                    source(&b.source)?;
+                    plan.require(&b.source, "video", b.frames);
+                }
                 plan.place(raw, cursor + pos, from + pos, b.at_frame - pos);
                 plan.place(Some(&b.source), cursor + b.at_frame, b.frames[0], n);
                 pos = b.at_frame + n;
@@ -272,7 +282,14 @@ impl Edit {
         }
         plan.frames = if video { cursor } else { 0 };
         plan.samples = clock(cursor);
-        if plan.audio.is_empty() || self.fade_ms > plan.samples / 96 {
+        let cards_only = !clips.is_empty()
+            && clips.iter().all(|clip| {
+                clip.source
+                    .as_ref()
+                    .is_some_and(|key| self.cards.contains_key(key))
+                    && clip.b_roll.is_empty()
+            });
+        if (plan.audio.is_empty() && !cards_only) || self.fade_ms > plan.samples / 96 {
             return Err("storyline requires audio and non-overlapping master fades".into());
         }
         plan.audio.sort_by_key(|l| l.at);

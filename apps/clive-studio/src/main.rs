@@ -15,6 +15,7 @@ const USAGE: &str = "clive-studio MEDIA_DIR WORK_DIR <command>
   show PROJECT [--edit]
   render PROJECT preview|cpu-fallback OUT.webm [FIRST_FRAME END_FRAME]
   render PROJECT wav OUT.wav [FIRST_SAMPLE END_SAMPLE]
+  card PROJECT NAME OUT.png
   probe FILE
   levels FILE THRESHOLD_DB JOIN_MS
   align REFERENCE FILE [AT_MS]
@@ -29,6 +30,7 @@ Keep projects, edit files, exports and outputs directly in WORK_DIR. Avoid symli
 Use a .clive project filename. Pipe one edit, pass - for interactive stdin or supply EDIT.json.
 Read revision and edit together with show PROJECT. Add --edit for just the JSON accepted by apply.
 Use storyline to order clips with attached sounds and B-roll. Show includes the resolved layout.
+Define cards in the edit and use each name as a storyline source or export it with card.
 Omit id for new shots. Keep assigned IDs when editing. Labels are optional and may repeat.";
 
 fn execute(args: &[String]) -> Result<Value> {
@@ -95,6 +97,10 @@ fn execute(args: &[String]) -> Result<Value> {
             };
             return dst.create(out, |f| tools.render(&project, &src, f, preset, span));
         }
+        ("card", [name, key, out]) => {
+            let project = Project::load(&dst, name)?;
+            return dst.create(out, |f| tools.card(&project, &src, key, f));
+        }
         ("doctor", []) => return tools.doctor(),
         ("probe", [file]) => return tools.probe(src.read_media(file)?),
         ("levels", [file, level, gap]) => {
@@ -159,7 +165,7 @@ fn main() -> ExitCode {
                     "edit_failed",
                     "Check the edit and current revision with show.",
                 ),
-                "render" => (
+                "render" | "card" => (
                     "render_failed",
                     "Check doctor, input coverage and a fresh output filename.",
                 ),

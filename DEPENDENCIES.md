@@ -1,6 +1,6 @@
 # Development dependency inventory
 
-This is a source build. No production media, models or third-party executables
+This is a source build. No episode media, models or third-party executables
 are checked into the repository. Review actual platform builds before distribution.
 
 ## Rust
@@ -15,6 +15,7 @@ Keep notices for modified Apache-licensed files and identify changes.
 | Purpose | Locked crates |
 | --- | --- |
 | Typed JSON project, probe results and command output | serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230, serde_json 1.0.157, itoa 1.0.19, memchr 2.8.4, zmij 1.0.23 |
+| CPU text layout and rasterization | ab_glyph 0.2.33 (std), ab_glyph_rasterizer 0.1.10, owned_ttf_parser 0.25.3, ttf-parser 0.25.1 |
 | SHA-256 original fingerprints | sha2 0.10.9, digest 0.10.7, crypto-common 0.1.7, block-buffer 0.10.4, generic-array 0.14.7, typenum 1.20.1, cpufeatures 0.2.17, cfg-if 1.0.5, version_check 0.9.5 |
 | Directory-relative file access, descriptor limits and explicit child descriptors | nix 0.32.0 (fs, resource), command-fds 0.3.4, libc 0.2.192, bitflags 2.13.2, cfg_aliases 0.2.2, thiserror 2.0.21, thiserror-impl 2.0.21 |
 | Derive macro infrastructure | proc-macro2 1.0.107, quote 1.0.47, syn 3.0.10, unicode-ident 1.0.27 |
@@ -23,6 +24,19 @@ Manual build review includes generic-array, libc, nix, proc-macro2, quote,
 serde, serde_core, serde_json, thiserror and zmij build scripts and the
 serde_derive and thiserror-impl macros. The native boundary uses Unix file
 descriptors. No Cargo crate links FFmpeg.
+
+## Card fonts
+
+Clive embeds unmodified [Roboto Regular and Bold](https://github.com/googlefonts/roboto/tree/v2.138/src/hinted)
+from upstream tag v2.138 in the executable. Copyright 2015 Google Inc.
+Retain the copyright and [Apache-2.0 license](LICENSE) with distributions.
+The files identify themselves as version 2.001047. Their SHA-256 digests are
+
+- Regular `56a45233d29f11b4dfb86d248e921939d115778f87325e7ae8cc108383d6664d`
+- Bold `61f89f8db49261c2f6106e8dccc35df7b2f7ed909020db40a3fc905e95f99334`
+
+The four font crates use Apache-2.0 and have no build scripts or native
+library dependencies. Only embedded fonts are parsed.
 
 ## Media
 
@@ -38,7 +52,8 @@ in the local bundle's lib directory or select a rebuilt bundle using
 The build enables available decoders and parsers within these constraints.
 It checks FFmpeg's generated license before compiling. Demuxers are limited
 to selected local formats. Encoders, muxers, filters and protocols remain
-explicitly selected. Review the generated component lists on FFmpeg upgrades.
+explicitly selected. Card blur uses the native LGPL Gaussian blur filter
+(`gblur`) in the same shared build. Review the generated component lists on FFmpeg upgrades.
 
 Audio production uses FFmpeg's native FLAC reader, parser and decoder,
 24-bit PCM encoder, WAV/RF64 muxer and audio filters. The synthetic

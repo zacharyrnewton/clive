@@ -1172,3 +1172,145 @@ fn av1_picture_and_big_endian_aiff_audio() -> Result<()> {
     );
     Ok(())
 }
+
+fn card_edit() -> Value {
+    json!({
+        "size":[128,64], "rate":[30000,1001],
+        "sources":{"photo":{"file":"photo.png","still":true},"logo":{"file":"logo.png","still":true}},
+        "cards":{
+            "open":{"background":"photo","blur":5,"layers":[
+                {"kind":"image","source":"photo","rect":[8,4,32,32]},
+                {"kind":"image","source":"logo","rect":[8,12,32,16]},
+                {"kind":"text","text":"Café","font":"Unavailable","at":[8,36],"px":18,"color":[255,0,0]}
+            ]},
+            "end":{"background":"photo","dim_pct":75,"layers":[]}
+        },
+        "storyline":[{"id":"a","source":"open","range":[0,4]},
+                     {"id":"b","source":"end","range":[0,3]},
+                     {"id":"repeat","source":"open","range":[0,2]}]
+    })
+}
+
+#[test]
+fn cards_reject_invalid_assets_geometry_text_and_routing() -> Result<()> {
+    for (path, value, reason) in [
+        ("/cards/open/background", json!("../photo.png"), "still"),
+        ("/sources/logo/still", json!(false), "still"),
+        (
+            "/cards/open/layers/0/rect",
+            json!([10, 5, u32::MAX, 1]),
+            "rectangle",
+        ),
+        ("/cards/open/layers/2/at", json!([120, 30]), "exceeds"),
+        ("/cards/open/layers/2/text", json!("😺"), "unsupported"),
+        ("/cards/open/dim_pct", json!(101), "dim_pct"),
+        ("/storyline/0/gain_db", json!(0), "no sound"),
+        ("/sources/open", json!({"file":"other.png"}), "distinct"),
+    ] {
+        let mut data = card_edit();
+        let (parent, field) = path.rsplit_once('/').unwrap();
+        data.pointer_mut(parent).unwrap()[field] = value;
+        let error = serde_json::from_value::<Edit>(data)?.frames().unwrap_err();
+        assert!(error.to_string().contains(reason), "{path}: {error}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires scripts/build-media"]
+fn cards_reopen_with_blur_alpha_fallback_and_frame_exact_reuse() -> Result<()> {
+    let media = Media::bundled()?;
+    let temp = Scratch::new();
+    let dir = Directory::open(&temp.0)?;
+    for (name, colors) in [
+        ("photo.png", [[0, 0, 0, 255], [255, 255, 255, 255]]),
+        ("logo.png", [[0, 255, 0, 128], [0, 0, 255, 0]]),
+    ] {
+        let row = [colors[0].repeat(16), colors[1].repeat(16)].concat();
+        dir.create(name, |out| {
+            let mut encoder = media
+                .tool("ffmpeg")
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "rawvideo",
+                    "-pixel_format",
+                    "rgba",
+                    "-video_size",
+                    "32x16",
+                    "-i",
+                    "pipe:0",
+                    "-c:v",
+                    "png",
+                    "-f",
+                    "image2pipe",
+                    "pipe:1",
+                ])
+                .stdin(Stdio::piped())
+                .stdout(out)
+                .spawn()?;
+            encoder.stdin.take().unwrap().write_all(&row.repeat(16))?;
+            assert!(encoder.wait()?.success());
+            Ok(())
+        })?;
+    }
+    let name = "cards.clive";
+    let change = |rev, change, dry| media.change(&dir, &dir, name, rev, change, dry);
+    let apply = |data| -> Result<_> { Ok(Change::Apply(serde_json::from_value(data)?)) };
+    let report = change(0, apply(card_edit())?, true)?;
+    assert_eq!(report["font_fallbacks"], json!(["Unavailable"]));
+    assert!(!dir.exists(name)?);
+    change(0, apply(card_edit())?, false)?;
+    let png = |out| -> Result<_> {
+        let project = Project::load(&dir, name)?;
+        dir.create(out, |f| media.card(&project, &dir, "open", f))?;
+        run(media
+            .decode(dir.read(out)?, 0)
+            .args(["-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"]))
+    };
+    let rgb = png("title.png")?;
+    let pixel = |x: usize, y: usize| &rgb.as_chunks::<3>().0[y * 128 + x];
+    assert_eq!(pixel(10, 18), &[0, 128, 0]);
+    assert_eq!(pixel(30, 18), &[255, 255, 255]);
+    assert_eq!(pixel(30, 6), &[0, 0, 0]);
+    assert!((60..190).contains(&pixel(63, 3)[0]));
+    assert!(rgb.as_chunks::<3>().0[36 * 128..].contains(&[255, 0, 0]));
+    let mut regular = card_edit();
+    regular["cards"]["open"]["layers"][2]["font"] = json!("Roboto");
+    change(1, apply(regular)?, false)?;
+    assert_eq!(png("regular.png")?, rgb);
+    change(2, Change::Undo, false)?;
+    assert_eq!(png("restored.png")?, rgb);
+    let project = Project::load(&dir, name)?;
+    for (file, preset, span) in [
+        ("all.webm", Preset::CpuFallback, None),
+        ("part.webm", Preset::Preview, Some([3, 8])),
+    ] {
+        let report = dir.create(file, |out| media.render(&project, &dir, out, preset, span))?;
+        let [start, end] = span.unwrap_or([0, 9]);
+        assert_eq!(
+            report["samples"],
+            project.edit().samples(end) - project.edit().samples(start)
+        );
+        assert_eq!(report["sources_used"], 2);
+        let bytes = run(media
+            .decode(dir.read(file)?, 0)
+            .args(["-an", "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1"]))?;
+        let frames = bytes.as_chunks::<{ 128 * 64 * 3 / 2 }>().0;
+        assert_eq!(frames.len() as u64, end - start);
+        for (at, frame) in (start..end).zip(frames) {
+            assert_eq!(frame[110] < 120, (4..7).contains(&at));
+        }
+    }
+    fs::write(temp.0.join("logo.png"), b"changed")?;
+    assert!(
+        png("stale.png")
+            .unwrap_err()
+            .to_string()
+            .contains("restore original")
+    );
+    assert!(!dir.exists("stale.png")?);
+    dir.create("end.png", |f| media.card(&project, &dir, "end", f))?;
+    Ok(())
+}
