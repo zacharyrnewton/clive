@@ -102,7 +102,12 @@ impl Decoder {
     }
 
     pub(crate) fn next_frame(&mut self, data: &mut [u8]) -> Result<bool> {
-        let n = self.child.stdout.as_mut().unwrap().read(data)?;
+        let n = loop {
+            match self.child.stdout.as_mut().unwrap().read(data) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                result => break result?,
+            }
+        };
         if n > 0 {
             self.read(&mut data[n..])?;
             return Ok(true);

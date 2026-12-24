@@ -608,28 +608,35 @@ the prediction and export. Use an independent reference for that check.
 - Picture projects count decoded frames. Audio-only projects flag unexpected
   video and leave its count null. Clive checks picture times against the project
   grid and adjacent steps within 1.1 ms. Reference comparisons check actual
-  timestamps against each other. It compares 32×18 YUV thumbnails
-  in decode presentation order without frame-rate conversion. RMS errors
-  above 8 flag picture or camera differences. A large change on only one
+  timestamps against each other. Clive pairs 32×18 YUV thumbnails within
+  1.1 ms of presentation time, skipping unmatched pictures so a lost frame
+  does not shift subsequent comparisons. RMS errors above 8 flag picture
+  or camera differences. A large change on only one
   side suggests a cut. Neighbor matches suggest skips or repeats. These
   are leads, especially during fast motion, fades or compression changes.
   Low motion can hide a duplicated frame or a switch between similar views.
 - Clive checks audio timestamps against sample progression before resampling
-  (1.1 ms tolerance) and mono 8 kHz waveform lengths within one sample. It flags
-  100 ms blocks below −65 dBFS where the baseline exceeds −45 dBFS and
+  (1.1 ms tolerance) and compares cumulative offsets at gaps within 22 ms
+  of one another to allow for different packet sizes. Mono 8 kHz lengths
+  must match within one sample after accounting for up to one AAC frame
+  beyond the declared track duration. Clive checks 100 ms blocks every
+  20 ms and flags levels below −65 dBFS where the baseline exceeds −45 dBFS and
   the inverse. Planned silence, omissions and fades are in the prediction.
-  For sync it searches ±100 ms around the loudest active block per 2.5 s.
+  For sync it searches ±100 ms around the loudest 250 ms block per 2.5 s.
   Low correlation on active sound suggests a mismatch or larger offset.
   Ambiguous peaks (including repeated tones) reduce confidence. A match
-  requires at least two reliable windows and 80% of sampled windows. Positive lag means later in the export. Lag or change from
+  requires at least two reliable windows and 80% of sampled windows.
+  Positive lag means later in the export. Lag or change from
   the first match above 2 ms is flagged, with jumps above 10 ms called
   out separately. Drift needs two matches. This samples mix timing and
-  cannot establish lip sync.
+  cannot establish lip sync. Use `check` to assess loudness.
 - Findings count affected frames or audio windows and include up to five
   examples per kind. Consecutive picture mismatches or silence and sound
-  changes share an example with an exclusive `end_ms`. Rerun with `--from-ms` to see later examples while
-  retaining full counts. Times and frame indices start at zero in the
-  export. Add the first frame of a trim before calling `trace`.
+  changes share an example with an exclusive `end_ms`. Rerun with
+  `--from-ms` to see later examples while retaining full counts. Times and frame indices start at zero in the
+  export. For a project picture mismatch, add the trim start to
+  `baseline_frame` before calling `trace`. The export frame can differ
+  from that index after a drop.
 
 ### Offline transcription
 

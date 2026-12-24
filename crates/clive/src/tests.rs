@@ -519,6 +519,7 @@ fn assembled_picture_switches_at_output_frames_and_preserves_dialogue() -> Resul
                 2 => 1,
                 7 => 8,
                 12..=14 => 0,
+                18.. => i + 1,
                 _ => i,
             };
             pipe.write_all(&frames[source])?;
@@ -545,6 +546,11 @@ fn assembled_picture_switches_at_output_frames_and_preserves_dialogue() -> Resul
         let evidence = &faults[basis];
         assert_eq!(evidence["status"], "differences");
         assert_eq!(evidence["frame_delta"], -1);
+        assert_eq!(evidence["compared_frames"], 26);
+        assert_eq!(
+            evidence["findings"]["picture_or_camera_mismatch"]["count"], 5,
+            "{faults}"
+        );
         assert_eq!(evidence["audio"]["confidence"], "unavailable");
         for (kind, frame) in [
             ("possible_duplicate", 2),
@@ -1201,7 +1207,7 @@ fn audio_master_from_staggered_originals() -> Result<()> {
     assert_eq!(silent["examples"].as_array().unwrap().len(), 1);
     assert!(silent["count"].as_u64().unwrap() > 5);
     assert_eq!(silent["examples"][0]["at_ms"], 4200);
-    assert_eq!(silent["examples"][0]["end_ms"], 5000);
+    assert!((5000..=5040).contains(&silent["examples"][0]["end_ms"].as_u64().unwrap()));
     let sync = media.sync(&project, &dir, dir.read("full.wav")?)?;
     for id in ["a", "b"] {
         assert!(

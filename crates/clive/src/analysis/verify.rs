@@ -9,6 +9,7 @@ use std::{
     collections::BTreeMap,
     fs::File,
     io::{BufRead, BufReader, Seek},
+    os::{fd::OwnedFd, unix::net::UnixStream},
     process::Command,
 };
 
@@ -47,7 +48,7 @@ impl Findings {
         }
         if end > ms
             && let Some(row) = finding.examples.last_mut()
-            && row["end_ms"] == ms
+            && row["end_ms"].as_u64().is_some_and(|prev| prev >= ms)
         {
             row["end_ms"] = json!(end);
         } else if finding.examples.len() < 5 {
@@ -73,29 +74,25 @@ fn distance(a: &Picture, b: &Picture) -> f64 {
     (sum as f64 / a.len() as f64).sqrt()
 }
 
-fn stats(command: &mut Command, work: &Directory, format: &str) -> Result<File> {
-    let log = work.scratch()?;
+fn stats(command: &mut Command, output: impl Into<OwnedFd>, format: &str) -> Result<()> {
     command.fd_mappings(vec![FdMapping {
-        parent_fd: log.try_clone()?.into(),
+        parent_fd: output.into(),
         child_fd: 3,
     }])?;
     command.args(["-stats_enc_pre", "pipe:3", "-stats_enc_pre_fmt", format]);
-    Ok(log)
-}
-
-fn lines(mut log: File) -> Result<impl Iterator<Item = std::io::Result<String>>> {
-    log.rewind()?;
-    Ok(BufReader::new(log).lines())
+    Ok(())
 }
 
 #[derive(Default)]
 struct Recording {
-    timestamps: Option<File>,
+    timestamps: Option<std::io::Lines<BufReader<UnixStream>>>,
+    times: Vec<f64>,
+    padding: usize,
     audio_gaps: Vec<(u64, f64)>,
     skipped_video: bool,
     video: Option<Decoder>,
     wave: Option<Vec<f32>>,
-    frames: u64,
+
     previous: Option<Picture>,
     current: Option<Picture>,
     next: Option<Picture>,
@@ -111,11 +108,13 @@ impl Recording {
                 .find(|s| s["codec_type"] == kind)
         };
         let mut audio_gaps = Vec::new();
+        let mut padding = 0;
         let wave = if let Some(audio) = stream("audio") {
             let mut cmd = media.decode(file.try_clone()?, 0);
             let log = if let Some(dir) = work {
                 cmd.args(["-map", "0:a:0", "-t", "7201", "-c:a", "pcm_f32le"]);
-                let log = stats(&mut cmd, dir, "{sn} {ptsi} {tbi}")?;
+                let log = dir.scratch()?;
+                stats(&mut cmd, log.try_clone()?, "{sn} {ptsi} {tbi}")?;
                 cmd.args(["-f", "null", "-"]);
                 Some(log)
             } else {
@@ -125,7 +124,7 @@ impl Recording {
             if !wave.iter().all(|x| x.is_finite()) {
                 return Err("non-finite waveform".into());
             }
-            if let Some(log) = log {
+            if let Some(mut log) = log {
                 let rate = audio["sample_rate"]
                     .as_str()
                     .ok_or("missing audio rate")?
@@ -133,14 +132,27 @@ impl Recording {
                 if rate == 0 {
                     return Err("invalid audio rate".into());
                 }
+                if audio["codec_name"] == "aac"
+                    && let Some(seconds) = audio["duration"]
+                        .as_str()
+                        .and_then(|v| v.parse::<f64>().ok())
+                {
+                    let excess = wave
+                        .len()
+                        .saturating_sub((seconds * HZ as f64).round() as usize);
+                    if excess <= (1024 * HZ).div_ceil(rate as usize) {
+                        padding = excess;
+                    }
+                }
                 let mut offset = 0.;
-                for row in lines(log)? {
+                log.rewind()?;
+                for row in BufReader::new(log).lines() {
                     let row = row?;
                     let (count, pts) = row.split_once(' ').ok_or("missing audio timestamp")?;
                     let at = count.parse::<u64>()? as f64 * 1000. / rate as f64;
                     let error = timestamp(pts)? - at;
                     if (error - offset).abs() > 1.1 {
-                        audio_gaps.push((at.round() as u64, error - offset));
+                        audio_gaps.push((at.round() as u64, error));
                         offset = error;
                     }
                 }
@@ -158,9 +170,9 @@ impl Recording {
                 "scale=32:18:flags=area{matrix}:out_color_matrix=bt709:out_range=tv,format=yuv420p"
             );
             let mut cmd = media.decode(file, 0);
-            if let Some(dir) = work {
-                timestamps = Some(stats(&mut cmd, dir, "{ptsi} {tbi}")?);
-            }
+            let (reader, writer) = UnixStream::pair()?;
+            stats(&mut cmd, writer, "{ptsi} {tbi}")?;
+            timestamps = Some(BufReader::new(reader).lines());
             Some(Decoder::start(cmd.args([
                 "-map",
                 "0:v:0",
@@ -180,6 +192,7 @@ impl Recording {
             skipped_video: has_video && !video,
             timestamps,
             audio_gaps,
+            padding,
             wave,
             ..Default::default()
         };
@@ -190,62 +203,66 @@ impl Recording {
     fn advance(&mut self) -> Result<()> {
         self.previous = self.current.take();
         self.current = self.next.take();
-        if self.frames == 0 || self.current.is_some() {
+        if let Some(video) = &mut self.video {
             let mut frame = [0; 32 * 18 * 3 / 2];
-            if let Some(video) = &mut self.video
-                && video.next_frame(&mut frame)?
-            {
-                self.frames += 1;
-                if self.frames > MAX_FRAMES {
+            if !video.next_frame(&mut frame)? {
+                self.video = None;
+            } else {
+                if self.times.len() >= MAX_FRAMES as usize {
                     return Err("too many frames to verify".into());
                 }
+                let line = self
+                    .timestamps
+                    .as_mut()
+                    .unwrap()
+                    .next()
+                    .ok_or("missing frame timestamp")??;
+                self.times.push(timestamp(&line)?);
                 self.next = Some(frame);
             }
         }
         Ok(())
     }
 
-    fn summary(&mut self, [n, d]: [u64; 2], from_ms: u64) -> Result<(Value, Vec<f64>, bool)> {
+    fn summary(&self, [n, d]: [u64; 2], from_ms: u64) -> (Value, bool) {
         let mut timing = Findings {
             from_ms,
             ..Default::default()
         };
         let mut last = None;
         let mut max_error = 0_f64;
-        for &(ms, jump) in &self.audio_gaps {
-            timing.add("audio_discontinuity", ms, || json!({"jump_ms":jump}));
+        let mut prior = 0.;
+        for &(ms, offset) in &self.audio_gaps {
+            timing.add(
+                "audio_discontinuity",
+                ms,
+                || json!({"jump_ms":offset-prior,"offset_ms":offset}),
+            );
+            prior = offset;
         }
-        let mut times = Vec::new();
-        if let Some(log) = self.timestamps.take() {
+        for (frame, &pts) in self.times.iter().enumerate() {
             let interval = 1000. * d as f64 / n as f64;
-            for (frame, line) in lines(log)?.enumerate() {
-                let pts = timestamp(&line?)?;
-                times.push(pts);
-                let target = frame as f64 * interval;
-                max_error = max_error.max((pts - target).abs());
-                if let Some(prev) = last {
-                    let delta: f64 = pts - prev;
-                    if (delta - interval).abs() > 1.1 {
-                        timing.add(
-                            "discontinuity",
-                            target.round() as u64,
-                            || json!({"frame":frame,"pts_ms":pts,"step_ms":delta}),
-                        );
-                    }
+            let target = frame as f64 * interval;
+            max_error = max_error.max((pts - target).abs());
+            if let Some(prev) = last {
+                let delta: f64 = pts - prev;
+                if (delta - interval).abs() > 1.1 {
+                    timing.add(
+                        "discontinuity",
+                        pts.round() as u64,
+                        || json!({"frame":frame,"pts_ms":pts,"step_ms":delta}),
+                    );
                 }
-                last = Some(pts);
             }
-        }
-        if times.len() as u64 != self.frames {
-            return Err("incomplete decoded timestamps".into());
+            last = Some(pts);
         }
         let off_grid = max_error > 1.1 || !timing.kinds.is_empty();
-        Ok((
-            json!({"frames":(!self.skipped_video).then_some(self.frames),"skipped_video":self.skipped_video,"samples_8k":self.wave.as_ref().map(Vec::len),
+        (
+            json!({"frames":(!self.skipped_video).then_some(self.times.len()),"skipped_video":self.skipped_video,
+            "samples_8k":self.wave.as_ref().map(Vec::len),"aac_padding_8k":self.padding,
             "max_grid_error_ms":last.map(|_|max_error),"timing":timing.kinds}),
-            times,
             off_grid,
-        ))
+        )
     }
 }
 
@@ -254,33 +271,57 @@ struct Comparison {
     findings: Findings,
     compared: u64,
     indistinct: u64,
+    aligned: bool,
 }
 
 impl Comparison {
     fn picture(
         &mut self,
-        frame: u64,
-        [ms, end]: [u64; 2],
-        expected: &Recording,
+        frame: usize,
+        expected: &mut Recording,
         actual: &Recording,
-    ) {
-        let (Some(a), Some(b)) = (&expected.current, &actual.current) else {
-            return;
-        };
+    ) -> Result<()> {
+        let pts = actual.times[frame];
+        let ms = pts.round() as u64;
+        if expected.next.is_some()
+            && let Some(&other) = expected.times.last()
+            && (other - pts).abs() > 1.1
+        {
+            self.findings.add(
+                "timestamp",
+                ms,
+                || json!({"frame":frame,"pts_ms":pts,"baseline_ms":other}),
+            );
+        }
+        while expected.next.is_some() && *expected.times.last().unwrap() < pts - 1.1 {
+            expected.advance()?;
+            self.aligned = false;
+        }
+        if expected.next.is_none() || (*expected.times.last().unwrap() - pts).abs() > 1.1 {
+            self.aligned = false;
+            return Ok(());
+        }
+        let baseline_frame = expected.times.len() - 1;
+        expected.advance()?;
+        let a = expected.current.as_ref().unwrap();
+        let b = actual.current.as_ref().unwrap();
+        let end = actual.times.get(frame + 1).map_or(ms, |t| t.round() as u64);
         self.compared += 1;
         let error = distance(a, b);
-        let report = || json!({"frame":frame,"rms_error":error});
+        let report = || json!({"frame":frame,"baseline_frame":baseline_frame,"rms_error":error});
         if error > 8. {
             self.findings
                 .span("picture_or_camera_mismatch", ms, end, report);
         }
-        if let (Some(before), Some(prev)) = (&expected.previous, &actual.previous) {
+        if self.aligned
+            && let (Some(before), Some(prev)) = (&expected.previous, &actual.previous)
+        {
             let change = distance(before, a);
             let observed = distance(prev, b);
             if change < 2. {
                 self.indistinct += 1;
             }
-            let cut = || json!({"frame":frame,"expected_change":change,"observed_change":observed});
+            let cut = || json!({"frame":frame,"baseline_frame":baseline_frame,"expected_change":change,"observed_change":observed});
             if change > 16. && observed < change / 3. {
                 self.findings.add("missing_cut", ms, cut);
             }
@@ -292,6 +333,7 @@ impl Comparison {
             }
         }
         if error > 3.
+            && (self.aligned || frame == 0)
             && expected
                 .next
                 .as_ref()
@@ -304,6 +346,8 @@ impl Comparison {
         {
             self.findings.add("possible_missing_frame", ms, report);
         }
+        self.aligned = true;
+        Ok(())
     }
 
     fn audio(&mut self, expected: &Recording, actual: &Recording) -> Value {
@@ -314,18 +358,18 @@ impl Comparison {
         let mut last = None;
         let mut uncertain = 0;
         let mut matches = 0;
-        const BLOCK: usize = HZ / 10;
+        const BLOCK: usize = HZ / 4;
+        const RADIUS: usize = HZ / 10;
         let common = a.len().min(b.len());
         for (i, (x, y)) in a
-            .as_chunks::<BLOCK>()
-            .0
-            .iter()
-            .zip(b.as_chunks::<BLOCK>().0.iter())
+            .windows(RADIUS)
+            .zip(b.windows(RADIUS))
             .enumerate()
+            .step_by(HZ / 50)
         {
             let level = db(rms(x));
             let observed = db(rms(y));
-            let ms = i as u64 * 100;
+            let ms = (i * 1000 / HZ) as u64;
             if level > -45. && observed < -65. {
                 self.findings.span(
                     "unexpected_silence",
@@ -343,7 +387,11 @@ impl Comparison {
                 );
             }
         }
-        let margin = if common >= 4 * BLOCK { BLOCK } else { 0 };
+        let margin = if common >= BLOCK + 2 * RADIUS {
+            RADIUS
+        } else {
+            0
+        };
         for start in (margin..common - margin).step_by(HZ * 5 / 2) {
             let end = (start + HZ * 5 / 2).min(common - margin);
             let Some((i, level)) = loudest::<BLOCK>(&a[start..end]) else {
@@ -355,8 +403,8 @@ impl Comparison {
             let at = start + i * BLOCK;
             let x = &a[at..at + BLOCK];
             let ms = (at * 1000 / HZ) as u64;
-            let lo = at.saturating_sub(BLOCK);
-            let hi = (at + BLOCK).min(b.len() - BLOCK);
+            let lo = at.saturating_sub(RADIUS);
+            let hi = (at + RADIUS).min(b.len() - BLOCK);
             let scores: Vec<_> = (lo..=hi)
                 .map(|n| (n, correlation(x, &b[n..n + BLOCK], false)))
                 .collect();
@@ -401,9 +449,11 @@ impl Comparison {
             .zip(expected.wave.as_ref())
             .map(|(a, b)| a.len() as i64 - b.len() as i64);
         let differs = off_grid
-            || actual.frames != expected.frames
+            || actual.times.len() != expected.times.len()
             || !self.findings.kinds.is_empty()
-            || samples.is_some_and(|delta| delta.abs() > 1)
+            || samples.is_some_and(|delta| {
+                (delta - actual.padding as i64 + expected.padding as i64).abs() > 1
+            })
             || actual.skipped_video != expected.skipped_video
             || actual.wave.is_some() != expected.wave.is_some();
         let status = if differs {
@@ -416,7 +466,7 @@ impl Comparison {
         json!({"status":status,"compared_frames":self.compared,"low_motion_frames":self.indistinct,
             "picture_confidence":if self.compared==0 {"unavailable"} else if (self.indistinct+1)*5>=4*self.compared {"low_motion"} else {"thumbnail_only"},
             "timing_mismatch":off_grid,
-            "frame_delta":(!actual.skipped_video && !expected.skipped_video).then_some(actual.frames as i64-expected.frames as i64),
+            "frame_delta":(!actual.skipped_video && !expected.skipped_video).then_some(actual.times.len() as i64-expected.times.len() as i64),
             "samples_8k_delta":samples,"audio":audio,"findings":self.findings.kinds})
     }
 }
@@ -451,7 +501,10 @@ impl Media {
             return Err("verify supports up to two hours".into());
         }
         let output = work.read(export)?;
-        let reference = options.reference.map(|name| media.read(name)).transpose()?;
+        let reference = options
+            .reference
+            .map(|name| media.read_media(name))
+            .transpose()?;
         let mut preview = work.scratch()?;
         self.render(
             project,
@@ -471,41 +524,37 @@ impl Media {
         project_check.findings.from_ms = options.from_ms;
         reference_check.findings.from_ms = options.from_ms;
         let mut frame = 0;
-        while actual.next.is_some()
-            || expected.next.is_some()
-            || reference.as_ref().is_some_and(|r| r.next.is_some())
-        {
+        while actual.next.is_some() {
             actual.advance()?;
-            expected.advance()?;
-            let ms = [frame, frame + 1]
-                .map(|i| crate::project::round(i, 1000 * edit.rate[1], edit.rate[0]));
-            project_check.picture(frame, ms, &expected, &actual);
+            project_check.picture(frame, &mut expected, &actual)?;
             if let Some(r) = &mut reference {
-                r.advance()?;
-                reference_check.picture(frame, ms, r, &actual);
+                reference_check.picture(frame, r, &actual)?;
             }
             frame += 1;
         }
-        let (observed, times, off_grid) = actual.summary(edit.rate, options.from_ms)?;
-        let against_project = project_check.report(&expected, &actual, off_grid);
+        for r in std::iter::once(&mut expected).chain(&mut reference) {
+            while r.next.is_some() {
+                r.advance()?;
+            }
+        }
+        let (observed, off_grid) = actual.summary(edit.rate, options.from_ms);
+        let timing = off_grid || project_check.findings.kinds.contains_key("timestamp");
+        let against_project = project_check.report(&expected, &actual, timing);
         let mut against_reference = None;
         let mut baseline = None;
-        if let Some(r) = &mut reference {
-            let (summary, reference_times, _) = r.summary(edit.rate, options.from_ms)?;
-            let different = times
-                .iter()
-                .zip(reference_times)
-                .any(|(a, b)| (a - b).abs() > 1.1)
+        if let Some(r) = reference {
+            baseline = Some(r.summary(edit.rate, options.from_ms).0);
+            let different = reference_check.compared as usize != actual.times.len()
+                || r.times.len() != actual.times.len()
                 || r.audio_gaps.len() != actual.audio_gaps.len()
                 || r.audio_gaps
                     .iter()
                     .zip(&actual.audio_gaps)
-                    .any(|((a, x), (b, y))| a.abs_diff(*b) > 1 || (x - y).abs() > 1.1);
-            against_reference = Some(reference_check.report(r, &actual, different));
-            baseline = Some(summary);
+                    .any(|((a, x), (b, y))| a.abs_diff(*b) > 22 || (x - y).abs() > 1.1);
+            against_reference = Some(reference_check.report(&r, &actual, different));
         }
         let frames = if video { end - first } else { 0 };
-        if expected.frames != frames {
+        if expected.times.len() as u64 != frames {
             return Err("prediction did not render the planned frame count".into());
         }
         Ok(
