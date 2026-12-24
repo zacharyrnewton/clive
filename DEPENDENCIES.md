@@ -40,6 +40,9 @@ It checks FFmpeg's generated license before compiling. Demuxers are limited
 to selected local formats. Encoders, muxers, filters and protocols remain
 explicitly selected. Review the generated component lists on FFmpeg upgrades.
 
+Source scans enable FFmpeg's native `select` and `settb` filters for
+sampling by presentation timestamp under the same shared-library license.
+
 Audio production uses FFmpeg's native FLAC reader, parser and decoder,
 24-bit PCM encoder, WAV/RF64 muxer and audio filters. The synthetic
 benchmark also uses its native FLAC and AAC encoders and FLAC and MP4

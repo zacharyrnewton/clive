@@ -1,4 +1,4 @@
-use clive::{Change, Directory, Edit, Media, Preset, Project, Result};
+use clive::{Change, Directory, Edit, Media, Preset, Project, Result, Scan, Track};
 use serde_json::{Value, json};
 use std::{
     env,
@@ -16,6 +16,9 @@ const USAGE: &str = "clive-studio MEDIA_DIR WORK_DIR <command>
   render PROJECT preview|cpu-fallback OUT.webm [FIRST_FRAME END_FRAME]
   render PROJECT wav OUT.wav [FIRST_SAMPLE END_SAMPLE]
   probe FILE
+  scan video FILE START_MS END_MS STEP_MS [--page OFFSET COUNT] [--cache]
+  scan audio FILE START_MS END_MS WINDOW_MS SILENCE_DB [--page OFFSET COUNT] [--cache]
+  sheet FILE START_MS END_MS STEP_MS OUT.png
   levels FILE THRESHOLD_DB JOIN_MS
   align REFERENCE FILE [AT_MS]
   compare REFERENCE FILE RADIUS_MS [CENTER_MS]
@@ -32,6 +35,14 @@ Use storyline to order clips with attached sounds and B-roll. Show includes the 
 Set master_limiter to \"off\" or {\"ceiling_db\":-6} (default 0.72 linear).
 Set max_true_peak_db to reject renders above a decoded dBTP limit. Inspect peaks with check.
 Omit id for new shots. Keep assigned IDs when editing. Labels are optional and may repeat.";
+
+fn scan_range(start: &str, end: &str, step: &str) -> Result<Scan> {
+    Ok(Scan {
+        start_ms: start.parse()?,
+        end_ms: end.parse()?,
+        step_ms: step.parse()?,
+    })
+}
 
 fn execute(args: &[String]) -> Result<Value> {
     if args == ["doctor"] {
@@ -99,6 +110,37 @@ fn execute(args: &[String]) -> Result<Value> {
         }
         ("doctor", []) => return tools.doctor(),
         ("probe", [file]) => return tools.probe(src.read_media(file)?),
+        ("scan", [kind, file, start, end, step, tail @ ..]) => {
+            let (track, options) = match (kind.as_str(), tail) {
+                ("video", options) => (Track::Video, options),
+                ("audio", [db, options @ ..]) => (
+                    Track::Audio {
+                        silence_db: db.parse()?,
+                    },
+                    options,
+                ),
+                _ => return Err(USAGE.into()),
+            };
+            let cache = options.last().is_some_and(|s| s == "--cache");
+            let page = match &options[..options.len() - usize::from(cache)] {
+                [] => None,
+                [flag, offset, size] if flag == "--page" => Some([offset.parse()?, size.parse()?]),
+                _ => return Err(USAGE.into()),
+            };
+            return tools.scan(
+                src.read_media(file)?,
+                track,
+                scan_range(start, end, step)?,
+                page,
+                cache.then_some(&dst),
+            );
+        }
+        ("sheet", [file, start, end, step, out]) => {
+            let range = scan_range(start, end, step)?;
+            return dst.create(out, |output| {
+                tools.sheet(src.read_media(file)?, range, output)
+            });
+        }
         ("levels", [file, level, gap]) => {
             return tools.levels(src.read_media(file)?, level.parse()?, gap.parse()?);
         }

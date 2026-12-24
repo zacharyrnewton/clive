@@ -5,6 +5,7 @@ mod render;
 mod speech;
 mod workspace;
 
+pub use analysis::scan::{Scan, Track};
 pub use assembly::{Clip, Cutaway, Sound};
 pub use project::{
     AudioTimeline, Batch, Change, Edit, GainPoint, MasterLimiter, Project, RevisionConflict, Shot,
@@ -105,7 +106,7 @@ impl Media {
         self.decode_input(source, start_ms, false)
     }
 
-    fn decode_input(&self, source: File, start_ms: u64, keep_preroll: bool) -> Command {
+    fn decoder(&self, source: File) -> Command {
         let mut cmd = self.tool("ffmpeg");
         cmd.stdin(source).args([
             "-nostdin",
@@ -120,6 +121,11 @@ impl Media {
             "-protocol_whitelist",
             "fd",
         ]);
+        cmd
+    }
+
+    fn decode_input(&self, source: File, start_ms: u64, keep_preroll: bool) -> Command {
+        let mut cmd = self.decoder(source);
         if start_ms > 0 {
             cmd.args(["-ss", &format!("{start_ms}ms")]);
             if keep_preroll {
@@ -196,8 +202,16 @@ impl Media {
     }
 
     fn input_matrix(&self, source: &mut File, camera: Option<&str>) -> Result<&'static str> {
+        Self::picture_matrix(&self.probe_and_rewind(source)?, camera)
+    }
+
+    fn probe_and_rewind(&self, source: &mut File) -> Result<Value> {
         let meta = self.probe(source.try_clone()?)?;
         source.rewind()?;
+        Ok(meta)
+    }
+
+    fn picture_matrix(meta: &Value, camera: Option<&str>) -> Result<&'static str> {
         let video = meta["streams"]
             .as_array()
             .and_then(|streams| streams.iter().find(|s| s["codec_type"] == "video"))
@@ -246,7 +260,7 @@ impl Media {
             ("-bsfs", "vp9_superframe"),
             (
                 "-filters",
-                "scale pad format fps trim setpts atrim asetpts aresample aformat highpass volume acompressor alimiter amix asplit afade aeval adelay apad concat fade astats ebur128 blackdetect freezedetect",
+                "select settb scale pad format fps trim setpts atrim asetpts aresample aformat highpass volume acompressor alimiter amix asplit afade aeval adelay apad concat fade astats ebur128 blackdetect freezedetect",
             ),
         ] {
             let listing =

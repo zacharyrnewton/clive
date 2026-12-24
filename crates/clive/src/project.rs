@@ -143,7 +143,7 @@ struct Snapshot {
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct FileStamp {
+pub(crate) struct FileStamp {
     device: u64,
     inode: u64,
     bytes: u64,
@@ -151,7 +151,7 @@ struct FileStamp {
     changed: (i64, i64),
 }
 
-fn stamp(file: &File) -> io::Result<FileStamp> {
+pub(crate) fn stamp(file: &File) -> io::Result<FileStamp> {
     let m = file.metadata()?;
     Ok(FileStamp {
         device: m.dev(),
