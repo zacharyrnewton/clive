@@ -9,8 +9,8 @@ pub use analysis::scan::{Scan, Track};
 pub use analysis::verify::Verification;
 pub use assembly::{Clip, Cutaway, Sound};
 pub use project::{
-    AudioTimeline, Batch, Change, Edit, GainPoint, MasterLimiter, Project, RevisionConflict, Shot,
-    Source,
+    AudioTimeline, Batch, Change, Edit, GainPoint, Gate, MasterLimiter, Project, RevisionConflict,
+    Shot, Source,
 };
 pub use render::Preset;
 pub use workspace::Directory;
@@ -239,8 +239,12 @@ impl Media {
 
     /// Verify the bundle and report input formats, audio and video codecs,
     /// export presets, encoders, the simultaneous audio input budget and
-    /// local speech file availability.
+    /// availability of microphone gating and local speech files.
     pub fn doctor(&self) -> Result<Value> {
+        self.check_bundle(false)
+    }
+
+    fn check_bundle(&self, require_gate: bool) -> Result<Value> {
         let input_codecs = self.decodable()?;
         for codec in "flac pcm_s24be alac vorbis prores dnxhd av1".split_whitespace() {
             if !input_codecs.contains(codec) {
@@ -251,6 +255,7 @@ impl Media {
             }
         }
         let mut input_formats = BTreeSet::new();
+        let mut mic_gate = false;
         for (option, required) in [
             ("-encoders", "libvpx-vp9 libopus pcm_s24le pcm_f32le"),
             (
@@ -275,6 +280,12 @@ impl Media {
                 input_formats.extend(names.clone().map(str::to_owned));
             }
             let available: BTreeSet<_> = names.flat_map(|name| name.split(',')).collect();
+            if option == "-filters" {
+                mic_gate = available.contains("amultiply");
+                if require_gate && !mic_gate {
+                    return Err("microphone gates need amultiply, run scripts/build-media".into());
+                }
+            }
             for item in required.split_whitespace() {
                 if !available.contains(item) {
                     return Err(
@@ -286,6 +297,7 @@ impl Media {
         Ok(json!({
             "ffmpeg":"8.1.4", "input_codecs":input_codecs, "input_formats":input_formats,
             "audio_input_limit":render::audio_input_limit(0)?.0,
+            "mic_gate":mic_gate,
             "presets":["preview","cpu-fallback","wav"],
             "encoders":["libvpx-vp9","libopus","pcm_s24le"], "speech_files":speech::directory().is_ok()
         }))

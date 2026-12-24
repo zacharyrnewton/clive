@@ -26,6 +26,16 @@ pub struct GainPoint {
     pub db: f64,
 }
 
+/// Peak gate after microphone gain. Attack opens ahead of the threshold crossing.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Gate {
+    pub threshold_db: f64,
+    pub attack_ms: u64,
+    pub hold_ms: u64,
+    pub release_ms: u64,
+}
+
 /// Half-open 48 kHz source ranges for a program without picture.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -59,6 +69,8 @@ pub struct Source {
     /// Interpolate additional gain in dB between points and hold each outer value.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gain_points: Vec<GainPoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<Gate>,
     #[serde(default)]
     pub center_pct: Option<u32>,
     #[serde(default)]
@@ -412,6 +424,18 @@ impl Edit {
             }
             if !s.pad_silence && s.first_sample(self) < 0 {
                 return Err(format!("{id} starts before its recording, adjust the offset or enable pad_silence in an audio edit").into());
+            }
+            if let Some(gate) = &s.gate {
+                if s.gain_db.is_none() {
+                    return Err(format!("set gain_db for {id} before adding a gate").into());
+                }
+                if !(-100.0..=0.0).contains(&gate.threshold_db)
+                    || !(1..=1000).contains(&gate.attack_ms)
+                    || gate.hold_ms > 10000
+                    || !(1..=10000).contains(&gate.release_ms)
+                {
+                    return Err(format!("gate for {id} requires threshold_db -100..0, attack_ms 1..1000, hold_ms 0..10000 and release_ms 1..10000").into());
+                }
             }
             points += s.gain_points.len();
             if points > 512 {

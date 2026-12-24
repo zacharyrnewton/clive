@@ -47,7 +47,8 @@ Range assembly uses the native IVF muxer and demuxer in the same pinned
 shared libraries to pipe compressed VP9 packets on the project frame clock.
 
 Audio production uses FFmpeg's native FLAC reader, parser and decoder,
-24-bit PCM encoder, WAV/RF64 muxer and audio filters. The synthetic
+24-bit PCM encoder, WAV/RF64 muxer and audio filters, including
+`amultiply` for per-microphone gain envelopes. The synthetic
 benchmark also uses its native FLAC and AAC encoders and FLAC and MP4
 muxers. These features use the same pinned source and shared-library
 license. Include AAC encoding in the platform patent review.

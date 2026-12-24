@@ -3,7 +3,7 @@ mod trace;
 pub(crate) use trace::timestamp;
 
 use crate::{
-    Directory, Edit, GainPoint, MasterLimiter, Media, Project, Result,
+    Directory, Edit, GainPoint, Gate, MasterLimiter, Media, Project, Result,
     assembly::{Assembly, Layer, Picture},
     project::Originals,
 };
@@ -409,6 +409,24 @@ fn envelope(points: &[GainPoint], start: u64) -> String {
     }
 }
 
+fn gate_filter(gate: &Gate, index: usize) -> String {
+    let threshold = 10f64.powf(gate.threshold_db / 20.);
+    let attack = gate.attack_ms * 48;
+    let release = gate.release_ms * 48;
+    let open = attack + gate.hold_ms * 48;
+    let lookahead = attack - 1;
+    let unity = attack * release;
+    let update_deadline = format!("if(gte(abs(val(0)),{threshold}),st(0,n+{open}))");
+    let step = format!("if(lt(n,ld(0)),{release},-{attack})");
+    let gain = format!("st(1,clip(ld(1)+{step},0,{unity}))/{unity}");
+    format!(
+        ",asplit[dry{index}][key{index}];\
+         [key{index}]apad=pad_len={lookahead},aeval='{update_deadline};{gain}':c=same,\
+         atrim=start_sample={lookahead},asetpts=PTS-STARTPTS[env{index}];\
+         [dry{index}][env{index}]amultiply"
+    )
+}
+
 fn splice(edit: &Edit, filters: &mut String) {
     let spans = edit.audio_spans();
     if spans.len() == 1 {
@@ -552,6 +570,9 @@ impl Media {
             if !s.gain_points.is_empty() {
                 let db = envelope(&s.gain_points, edit.start_sample());
                 filters.push_str(&format!(",aeval='val(0)*pow(10,({db})/20)':c=same"));
+            }
+            if let Some(gate) = &s.gate {
+                filters.push_str(&gate_filter(gate, index));
             }
             filters.push_str(&format!(
                 ",acompressor=threshold=0.12:ratio=2.5:attack=8:release=180:makeup=1.4[a{index}];"
@@ -951,8 +972,8 @@ impl Media {
         export: Export,
     ) -> Result<Value> {
         let timer = Instant::now();
-        self.doctor()?;
         let edit = project.edit();
+        self.check_bundle(edit.sources.values().any(|s| s.gate.is_some()))?;
         let wav = matches!(export, Export::Render(Preset::Wav, _));
         let preview = matches!(export, Export::Render(Preset::Preview, _));
         let (span, part_count) = match export {

@@ -999,6 +999,122 @@ fn audio_requires_one_clock_and_ordered_gain_points() -> Result<()> {
 }
 
 #[test]
+fn gate_requires_a_microphone_and_bounded_settings() -> Result<()> {
+    let mut value = serde_json::to_value(edit())?;
+    assert!(value["sources"]["a"].get("gate").is_none());
+    value["sources"]["a"]["gate"] = json!({
+        "threshold_db":-38.5, "attack_ms":10, "hold_ms":0, "release_ms":120
+    });
+    assert_eq!(
+        serde_json::from_value::<Edit>(value.clone())?.frames()?,
+        edit().frames()?
+    );
+    for (field, invalid) in [
+        ("threshold_db", json!(-101)),
+        ("threshold_db", json!(1)),
+        ("attack_ms", json!(0)),
+        ("hold_ms", json!(u64::MAX)),
+        ("release_ms", json!(0)),
+    ] {
+        let mut bad = value.clone();
+        bad["sources"]["a"]["gate"][field] = invalid;
+        assert!(
+            serde_json::from_value::<Edit>(bad)?.frames().is_err(),
+            "{field}"
+        );
+    }
+    value["sources"]["a"]["gain_db"] = Value::Null;
+    assert!(serde_json::from_value::<Edit>(value)?.frames().is_err());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires scripts/build-media"]
+fn gate_preserves_burst_edges_and_preview_timing_beyond_the_point_limit() -> Result<()> {
+    let media = Media::bundled()?;
+    let temp = Scratch::new();
+    let dir = Directory::open(&temp.0)?;
+    dir.create("mic.wav", |out| {
+        run(media
+            .tool("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=r=48000:d=60.01",
+                "-af",
+                "aeval='if(lt(mod(n,24),12),-1,1)*if(lt(mod(n,4800),960),0.06,0.004)'",
+                "-f",
+                "wav",
+                "fd:",
+            ])
+            .stdout(out))?;
+        Ok(())
+    })?;
+    let name = "gate.clive";
+    let render = |file, range| -> Result<Vec<f32>> {
+        let project = Project::load(&dir, name)?;
+        dir.create(file, |out| {
+            media.render(&project, &dir, out, Preset::Wav, range)
+        })?;
+        let bytes = run(media
+            .decode(dir.read(file)?, 0)
+            .args(["-f", "f32le", "pipe:1"]))?;
+        Ok(bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect())
+    };
+    let mut edit: Edit = serde_json::from_value(json!({
+        "audio":{"end_sample":2880480}, "sources":{"a":{"file":"mic.wav","gain_db":0}}
+    }))?;
+    media.change(&dir, &dir, name, 0, Change::Apply(edit.clone()), false)?;
+    let original = render("original.wav", None)?;
+    edit.sources.get_mut("a").unwrap().gate = Some(Gate {
+        threshold_db: -30.,
+        attack_ms: 10,
+        hold_ms: 10,
+        release_ms: 20,
+    });
+    let mut quiet = edit.sources["a"].clone();
+    quiet.gain_points.push(GainPoint {
+        at_sample: 0,
+        db: -12.,
+    });
+    edit.sources.insert("b".into(), quiet);
+    media.change(&dir, &dir, name, 1, Change::Apply(edit), false)?;
+    let gated = render("gated.wav", None)?;
+    assert_eq!(gated.len(), 2880480);
+    for start in (0..2880000).step_by(4800) {
+        for (offset, gain) in [
+            (0, 1.),
+            (959, 1.),
+            (1439, 1.),
+            (1919, 0.5),
+            (2399, 0.),
+            (4320, 0.),
+            (4560, 0.5),
+        ] {
+            let i = start + offset;
+            assert!(original[i].abs() > 0.001);
+            assert!((gated[i] - original[i] * gain).abs() < 1e-6, "sample {i}");
+        }
+    }
+    assert_eq!(&gated[2880000..], &original[2880000..]);
+    assert_eq!(
+        render("edge.wav", Some([2879637, 2880480]))?,
+        gated[2879637..]
+    );
+    media.change(&dir, &dir, name, 2, Change::Undo, false)?;
+    assert_eq!(render("restored.wav", None)?, original);
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires scripts/build-media"]
 fn master_ceiling_controls_intersample_overshoot_without_lifting_quiet_dialogue() -> Result<()> {
     let media = Media::bundled()?;

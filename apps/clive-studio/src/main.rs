@@ -34,6 +34,7 @@ Use paths relative to MEDIA_DIR for FILE, REFERENCE and source file fields, e.g.
 Keep projects, edit files, exports and outputs directly in WORK_DIR. Avoid symlinks and hidden names.
 Use a .clive project filename. Pipe one edit, pass - for interactive stdin or supply EDIT.json.
 Read revision and edit together with show PROJECT. Add --edit for just the JSON accepted by apply.
+On a mic with gain_db, set gate with threshold_db, attack_ms, hold_ms and release_ms to mute idle audio.
 Use storyline to order clips with attached sounds and B-roll. Show includes the resolved layout.
 Set master_limiter to \"off\" or {\"ceiling_db\":-6} (default 0.72 linear).
 Set max_true_peak_db to reject renders above a decoded dBTP limit. Inspect peaks with check.
