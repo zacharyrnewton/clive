@@ -380,7 +380,7 @@ impl Media {
         Ok(camera)
     }
 
-    fn encode_command(&self) -> Command {
+    pub(crate) fn encode_command(&self) -> Command {
         let mut cmd = self.tool("ffmpeg");
         cmd.args([
             "-hide_banner",

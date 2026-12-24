@@ -1180,7 +1180,7 @@ fn card_edit() -> Value {
         "cards":{
             "open":{"background":"photo","blur":5,"layers":[
                 {"kind":"image","source":"photo","rect":[8,4,32,32]},
-                {"kind":"image","source":"logo","rect":[8,12,32,16]},
+                {"kind":"image","source":"logo","rect":[10,12,25,16]},
                 {"kind":"text","text":"Café","font":"Unavailable","at":[8,36],"px":18,"color":[255,0,0]}
             ]},
             "end":{"background":"photo","dim_pct":75,"layers":[]}
@@ -1271,7 +1271,10 @@ fn cards_reopen_with_blur_alpha_fallback_and_frame_exact_reuse() -> Result<()> {
     };
     let rgb = png("title.png")?;
     let pixel = |x: usize, y: usize| &rgb.as_chunks::<3>().0[y * 128 + x];
-    assert_eq!(pixel(10, 18), &[0, 128, 0]);
+    assert!(matches!(pixel(11, 18), [0, 127..=129, 0]));
+    let [red, green, blue] = *pixel(22, 18);
+    assert_eq!((red, blue), (0, 0));
+    assert!((50..80).contains(&green));
     assert_eq!(pixel(30, 18), &[255, 255, 255]);
     assert_eq!(pixel(30, 6), &[0, 0, 0]);
     assert!((60..190).contains(&pixel(63, 3)[0]));
@@ -1280,7 +1283,8 @@ fn cards_reopen_with_blur_alpha_fallback_and_frame_exact_reuse() -> Result<()> {
     regular["cards"]["open"]["layers"][2]["font"] = json!("Roboto");
     change(1, apply(regular)?, false)?;
     assert_eq!(png("regular.png")?, rgb);
-    change(2, Change::Undo, false)?;
+    let restored = change(2, Change::Undo, false)?;
+    assert_eq!(restored["font_fallbacks"], report["font_fallbacks"]);
     assert_eq!(png("restored.png")?, rgb);
     let project = Project::load(&dir, name)?;
     for (file, preset, span) in [

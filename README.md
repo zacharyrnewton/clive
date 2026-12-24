@@ -222,10 +222,10 @@ clive-studio media work sync show.clive program.webm
 ## Compose title and end cards
 
 Use one picture edit for the artwork and the timeline. Rebuild the media
-bundle with `scripts/build-media` when upgrading for Gaussian blur. The CLI
-includes its fonts. No display, system font setup or runtime download is
-needed. Put an opaque `cover.jpg` and a transparent `logo.png` in the
-media directory. This example makes two silent cards at 30 fps.
+bundle with `scripts/build-media` when upgrading for blur and alpha handling.
+The CLI includes its fonts. No display, system font setup or runtime
+download is needed. Put an opaque `cover.jpg` and a transparent `logo.png`
+in the media directory. This example makes two silent cards at 30 fps.
 
 ```sh
 clive-studio media work apply cards.clive 0 <<'JSON'
@@ -269,22 +269,25 @@ clive-studio media work show cards.clive
 
 - Register PNG or JPEG assets as still sources. Give cards distinct
   names outside the source keys. Clive center-crops the background to
-  fill the canvas. `blur` is Gaussian sigma in canvas pixels and `dim_pct`
-  darkens the background. Both default to zero and accept 0 through 100.
+  fill the canvas and composites it over black. `blur` is Gaussian sigma
+  in canvas pixels and `dim_pct` darkens the background. Both default to
+  zero and accept 0 through 100.
 - Layers paint in list order. Coordinates start at the canvas top left.
   Images keep their aspect ratio, centered inside `[x,y,width,height]`.
   Use PNG alpha for logos. Text uses `at` for the line's top left,
   `px` for line height (minimum 8) and RGB values from 0 through 255.
   Place one line per layer. Clive rejects overflow and missing glyphs.
-  Use simple left-to-right text. There is no automatic wrapping or complex
-  script shaping.
+  Use simple left-to-right text. There is no automatic wrapping, kerning
+  or complex script shaping.
 - Choose `Roboto` (default) or `Roboto Bold`. Other names always use
   regular Roboto. Check `font_fallbacks` from `apply` or `card`.
   `card PROJECT NAME OUT.png` exports at full size without timeline fades.
-- In an episode, use either name as a storyline source or B-roll with
-  range `[0,duration]` in frames. Repeat with a new clip ID. Add sounds
-  with `sounds` and leave clip gain unset. To revise all uses, read
-  `show`, update the named card and submit the full edit at that revision.
+- Use the card name as a clip's `source` with `"range":[0,duration]` in
+  frames. Repeat with a new clip ID. For a 30-frame cutaway, add
+  `{"source":"credits","at_frame":15,"frames":[0,30]}` to a clip's
+  `b_roll`. Attach `sounds` to a card clip and leave its gain unset.
+- To revise all uses, read `show`, update the named card and submit the
+  full edit at that revision.
   Use `--dry-run` first. The project retains the layers and original
   fingerprints. Exported PNGs are independent copies.
 

@@ -2,7 +2,7 @@ use crate::{Directory, Edit, Media, Project, Result, project::Originals, run};
 use ab_glyph::{Font, FontRef, OutlinedGlyph, ScaleFont, point};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{fs::File, io::Write, process::Stdio};
+use std::{collections::BTreeSet, fs::File, io::Write, process::Stdio};
 
 /// A full-canvas still with a center-cropped background and layers in paint order.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -109,16 +109,11 @@ impl CardLayer {
         };
         let face = FontRef::try_from_slice(bytes)?.into_scaled(*px as f32);
         let mut pen = point(*x as f32, *y as f32 + face.ascent());
-        let mut previous = None;
         for ch in text.chars() {
             let mut glyph = face.scaled_glyph(ch);
             if glyph.id.0 == 0 {
                 return Err(format!("unsupported card character {ch:?}").into());
             }
-            if let Some(last) = previous {
-                pen.x += face.kern(last, glyph.id);
-            }
-            previous = Some(glyph.id);
             glyph.position = pen;
             pen.x += face.h_advance(glyph.id);
             if let Some(outline) = face.outline_glyph(glyph) {
@@ -160,8 +155,9 @@ impl Media {
                 "pipe:1",
             ]))
         };
+        let premultiply = "format=gbrap16le,premultiply=inplace=1";
         let mut filters = format!(
-            "crop='max(1,min(iw,ih*{w}/{h}))':'max(1,min(ih,iw*{h}/{w}))':exact=1,scale={w}:{h}"
+            "crop='max(1,min(iw,ih*{w}/{h}))':'max(1,min(ih,iw*{h}/{w}))':exact=1,{premultiply},scale={w}:{h}"
         );
         if card.blur > 0 {
             filters.push_str(&format!(",format=gbrp,gblur=sigma={}:steps=3", card.blur));
@@ -185,7 +181,10 @@ impl Media {
                     let pixels = decode(
                         source,
                         &format!(
-                            "scale={width}:{height}:force_original_aspect_ratio=decrease,format=rgba,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black@0"
+                            "{premultiply},\
+                             scale='max(1,min({width},round({height}*a)))':'max(1,min({height},round({width}/a)))':flags=bilinear,\
+                             format=gbrap16le,unpremultiply=inplace=1,format=rgba,\
+                             pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black@0"
                         ),
                     )?;
                     if pixels.len() != (width * height * 4) as usize {
@@ -221,10 +220,8 @@ impl Media {
         let pixels = self.compose(inputs, card)?;
         let [w, h] = inputs.edit().size;
         let mut child = self
-            .tool("ffmpeg")
+            .encode_command()
             .args([
-                "-v",
-                "error",
                 "-f",
                 "rawvideo",
                 "-pixel_format",
@@ -285,7 +282,7 @@ impl Media {
         output.write_all(&png)?;
         Ok(
             json!({"revision":project.revision,"card":key,"size":project.edit().size,
-            "font_fallbacks":card.fallbacks().collect::<Vec<_>>() }),
+            "font_fallbacks":card.fallbacks().collect::<BTreeSet<_>>() }),
         )
     }
 }
