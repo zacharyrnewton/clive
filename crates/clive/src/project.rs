@@ -89,6 +89,16 @@ fn shot_number(id: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
+/// Sample peak limiting after master gain. Legacy uses a linear ceiling of 0.72.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum MasterLimiter {
+    #[default]
+    Legacy,
+    Off,
+    CeilingDb(f64),
+}
+
 /// A complete edit. Use an audio timeline or picture settings with shots or a storyline.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -113,6 +123,11 @@ pub struct Edit {
     pub fade_ms: u64,
     #[serde(default)]
     pub master_db: f64,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub master_limiter: MasterLimiter,
+    /// Reject a render if the decoded audio exceeds this dBTP threshold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_true_peak_db: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub omit_ms: Vec<[u64; 2]>,
 }
@@ -175,6 +190,10 @@ pub struct Batch {
 }
 
 /// Replace the complete edit or restore a saved edit as a new revision.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Each request carries a single change, so keep Apply(Edit) inline"
+)]
 pub enum Change {
     Apply(Edit),
     Undo,
@@ -316,6 +335,17 @@ impl Edit {
     pub(crate) fn base_duration(&self) -> Result<(u64, u64)> {
         if !(-30.0..=18.0).contains(&self.master_db) {
             return Err("master gain must be -30 to 18 dB".into());
+        }
+        if let MasterLimiter::CeilingDb(db) = self.master_limiter
+            && !(-24.0..=0.0).contains(&db)
+        {
+            return Err("master limiter ceiling must be -24 to 0 dBFS".into());
+        }
+        if self
+            .max_true_peak_db
+            .is_some_and(|db| !(-120.0..=0.0).contains(&db))
+        {
+            return Err("max_true_peak_db must be -120 to 0 dBTP".into());
         }
         let (frames, samples) = if let Some(audio) = &self.audio {
             if self.size != [0, 0]
@@ -928,7 +958,8 @@ impl Media {
             "revision":project.revision,"dry_run":dry,"frames":new.frames()?,"samples":new.sample_count()?,
             "duration_delta_ms":delta,"removed":diff(old_shots,&new.shots),
             "added":diff(&new.shots,old_shots),
-            "sources":new.sources,"fade_ms":new.fade_ms,"master_db":new.master_db
+            "sources":new.sources,"fade_ms":new.fade_ms,"master_db":new.master_db,
+            "master_limiter":new.master_limiter,"max_true_peak_db":new.max_true_peak_db
         });
         if let Some(audio) = &new.audio {
             report["audio"] = json!(audio);

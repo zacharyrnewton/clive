@@ -231,6 +231,9 @@ fn invalid_edits_fail_before_decode() {
         ("rate", json!([0, 0]), "fps"),
         ("end_ms", json!(u64::MAX), "source range"),
         ("master_db", json!(100), "master"),
+        ("master_limiter", json!({"ceiling_db":-25}), "ceiling"),
+        ("master_limiter", json!({"ceiling_db":0.1}), "ceiling"),
+        ("max_true_peak_db", json!(1), "dBTP"),
         ("omit_ms", json!([[1234, 1235]]), "one frame"),
         ("omit_ms", json!([[2100, 3000], [2500, 3900]]), "one frame"),
         ("omit_ms", json!([[1800, 2200]]), "move shots"),
@@ -792,6 +795,7 @@ fn multicam_render_and_preview() -> Result<()> {
         let qc = media.check(dir.read(file)?)?;
         assert_eq!(qc["frames"], report["frames"]);
         assert_eq!(qc["samples"], report["samples"]);
+        assert_eq!(qc["true_peak_db"], report["true_peak_db"]);
         println!("{file} {report} {qc}");
     }
     let sync = media.sync(&project, &dir, dir.read("full.webm")?)?;
@@ -869,6 +873,79 @@ fn audio_requires_one_clock_and_ordered_gain_points() -> Result<()> {
         }
         .frames()
         .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires scripts/build-media"]
+fn master_ceiling_controls_intersample_overshoot_without_lifting_quiet_dialogue() -> Result<()> {
+    let media = Media::bundled()?;
+    let temp = Scratch::new();
+    let dir = Directory::open(&temp.0)?;
+    dir.create("mic.wav", |out| {
+        run(media
+            .tool("ffmpeg")
+            .args([
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=r=48000:d=2",
+                "-af",
+                "aeval='if(lt(n,48000),val(0)*0.04,if(lt(mod(n,4),2),0.4,-0.4))'",
+                "-f",
+                "wav",
+                "fd:",
+            ])
+            .stdout(out))
+    })?;
+    let name = "master.clive";
+    let mut edit: Edit = serde_json::from_value(json!({
+        "audio":{"end_sample":96000}, "master_db":12,
+        "sources":{"mic":{"file":"mic.wav","gain_db":0}}
+    }))?;
+    let save = |e, rev| media.change(&dir, &dir, name, rev, Change::Apply(e), false);
+    let render = |file: &str, range| {
+        let project = Project::load(&dir, name)?;
+        dir.create(file, |out| {
+            media.render(&project, &dir, out, Preset::Wav, range)
+        })
+    };
+    save(edit.clone(), 0)?;
+    let legacy = render("legacy.wav", None)?;
+    assert!((legacy["sample_peak_db"].as_f64().unwrap() - 20. * 0.72f64.log10()).abs() < 0.001);
+    assert!(legacy["true_peak_db"].as_f64().unwrap() > 0.);
+
+    edit.max_true_peak_db = Some(-1.);
+    save(edit.clone(), 1)?;
+    let error = render("over.wav", None).unwrap_err();
+    assert!(error.to_string().contains("exceeds -1 dBTP"), "{error}");
+    assert!(!dir.exists("over.wav")?);
+
+    edit.master_limiter = MasterLimiter::CeilingDb(-6.);
+    save(edit.clone(), 2)?;
+    let safe = render("safe.wav", None)?;
+    assert!((safe["sample_peak_db"].as_f64().unwrap() + 6.).abs() < 0.001);
+    assert!(safe["true_peak_db"].as_f64().unwrap() < -1.);
+    assert_eq!(
+        safe["true_peak_db"],
+        media.check(dir.read("safe.wav")?)?["true_peak_db"]
+    );
+    let quiet = Some([0, 38000]);
+    let low = render("low.wav", quiet)?;
+    assert!((-35.0..-25.0).contains(&low["true_peak_db"].as_f64().unwrap()));
+
+    edit.master_limiter = MasterLimiter::Off;
+    edit.max_true_peak_db = None;
+    save(edit, 3)?;
+    assert_eq!(render("off.wav", None)?["sample_peak_db"], 0.);
+    render("bypass.wav", quiet)?;
+    assert!(fs::read(temp.0.join("low.wav"))? == fs::read(temp.0.join("bypass.wav"))?);
+    let tail = render("last.wav", Some([95999, 96000]))?;
+    assert_eq!(tail["samples"], 1);
+    assert_eq!(
+        media.check(dir.read("last.wav")?)?["true_peak_db"],
+        tail["sample_peak_db"]
     );
     Ok(())
 }

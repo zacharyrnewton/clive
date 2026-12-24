@@ -3,12 +3,46 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs::File};
 
 const HZ: usize = 8000;
-const COUNT: &str = "astats=measure_perchannel=none:measure_overall=Number_of_samples";
+const METER: &str = concat!(
+    "aformat=sample_fmts=dbl,astats@sample=measure_perchannel=none:measure_overall=Number_of_samples+Peak_level,",
+    "adelay=64S:all=1,apad=pad_len=64,aresample=192000:osf=dbl,",
+    "astats@oversampled=measure_perchannel=none:measure_overall=Peak_level"
+);
 
-fn samples(log: &str) -> Option<u64> {
-    log.lines()
-        .rev()
-        .find_map(|l| l.split_once("] Number of samples: ")?.1.trim().parse().ok())
+pub(crate) struct AudioStats {
+    pub samples: u64,
+    pub sample_peak_db: f64,
+    pub true_peak_db: f64,
+}
+
+fn audio_stats(log: &str) -> Result<Option<AudioStats>> {
+    let Some(samples) = log.lines().rev().find_map(|l| {
+        l.strip_prefix("[astats@sample ")?
+            .split_once("] Number of samples: ")
+            .map(|(_, n)| n.trim())
+    }) else {
+        return Ok(None);
+    };
+    let peak = |prefix: &str| {
+        log.lines()
+            .rev()
+            .find_map(|l| {
+                l.strip_prefix(prefix)?
+                    .split_once("] Peak level dB: ")?
+                    .1
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+            })
+            .filter(|db| *db < f64::INFINITY)
+            .ok_or("missing or invalid decoded peak")
+    };
+    let sample_peak_db = peak("[astats@sample ")?;
+    Ok(Some(AudioStats {
+        samples: samples.parse()?,
+        sample_peak_db,
+        true_peak_db: sample_peak_db.max(peak("[astats@oversampled ")?),
+    }))
 }
 
 fn db(amplitude: f64) -> f64 {
@@ -177,7 +211,7 @@ impl Media {
         )
     }
 
-    pub(crate) fn audio_length(&self, file: File) -> Result<u64> {
+    pub(crate) fn rendered_audio(&self, file: File) -> Result<AudioStats> {
         let out = self
             .decode(file, 0)
             .args([
@@ -186,7 +220,7 @@ impl Media {
                 "-nostats",
                 "-vn",
                 "-af",
-                COUNT,
+                METER,
                 "-f",
                 "null",
                 "-",
@@ -195,7 +229,7 @@ impl Media {
         if !out.status.success() {
             return Err("could not decode rendered audio".into());
         }
-        samples(&String::from_utf8_lossy(&out.stderr))
+        audio_stats(&String::from_utf8_lossy(&out.stderr))?
             .ok_or_else(|| "missing rendered audio".into())
     }
 
@@ -216,7 +250,7 @@ impl Media {
                 "-vf",
                 "blackdetect=d=0.3,freezedetect=n=-55dB:d=1",
                 "-af",
-                &format!("ebur128=peak=true:framelog=verbose,{COUNT}"),
+                &format!("ebur128=framelog=verbose,{METER}"),
                 "-f",
                 "null",
                 "-",
@@ -251,10 +285,12 @@ impl Media {
             .lines()
             .rev()
             .find_map(|line| line.strip_prefix("frame=")?.trim().parse::<u64>().ok());
+        let audio = audio_stats(&log)?;
         Ok(json!({
-            "frames":frames, "samples":samples(&log),
+            "frames":frames, "samples":audio.as_ref().map(|a| a.samples),
             "integrated_lufs":measure("I:"),"range_lu":measure("LRA:"),
-            "true_peak_db":measure("Peak:"),"events":events
+            "sample_peak_db":audio.as_ref().map(|a| a.sample_peak_db),
+            "true_peak_db":audio.map(|a| a.true_peak_db),"events":events
         }))
     }
 }
