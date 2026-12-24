@@ -137,7 +137,9 @@ fn execute(args: &[String]) -> Result<Value> {
         }
         ("sheet", [file, start, end, step, out]) => {
             let range = scan_range(start, end, step)?;
-            return dst.create(out, |output| tools.sheet(src.read_media(file)?, range, output));
+            return dst.create(out, |output| {
+                tools.sheet(src.read_media(file)?, range, output)
+            });
         }
         ("levels", [file, level, gap]) => {
             return tools.levels(src.read_media(file)?, level.parse()?, gap.parse()?);

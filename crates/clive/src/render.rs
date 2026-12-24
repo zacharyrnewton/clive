@@ -85,7 +85,10 @@ impl Decoder {
             }
             packet.resize(size, 0);
             decoder.read(&mut packet)?;
-            if !visit(pts.parse()?, &packet)? {
+            let pts = pts
+                .parse()
+                .map_err(|_| "invalid or missing packet timestamp")?;
+            if !visit(pts, &packet)? {
                 return Ok(());
             }
         }

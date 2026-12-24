@@ -32,6 +32,14 @@ pub enum Track {
 }
 
 impl Scan {
+    fn seek(self, meta: &Value, audio: bool) -> u64 {
+        match meta["format"]["format_name"].as_str() {
+            Some("mpegts" | "mpeg") => 0,
+            Some("matroska,webm" | "ogg") if audio => 0,
+            _ => self.start_ms.saturating_sub(1000),
+        }
+    }
+
     fn validate(self, limit: usize) -> Result<()> {
         if self.start_ms >= self.end_ms
             || self.end_ms > 86_400_000
@@ -176,7 +184,7 @@ impl Media {
             return Err("use a zero-based offset below 8192 and 1..64 rows".into());
         }
         let before = stamp(&source)?;
-        let key = serde_json::to_vec(&("scan-v2", &before, track, range))?;
+        let key = serde_json::to_vec(&("scan-v3", &before, track, range))?;
         let name = format!("scan-{:x}.cache", Sha256::digest(key));
         let prior = cache.map(|work| cached(work, &name)).transpose()?.flatten();
         let hit = prior.is_some();
@@ -224,7 +232,8 @@ impl Media {
         limit: usize,
         mut visit: impl FnMut(&[u8]),
     ) -> Result<Vec<Frame>> {
-        let (matrix, indexed) = self.picture_probe(&mut source, Some("scan"))?;
+        let meta = self.probe_and_rewind(&mut source)?;
+        let matrix = Self::picture_matrix(&meta, Some("scan"))?;
         let start = range.start_ms * 1000;
         let end = range.end_ms * 1000;
         let step = range.step_ms * 1000;
@@ -237,7 +246,7 @@ impl Media {
         filters += &format!(
             ",scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease:flags=area{matrix},format=rgb24,pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2"
         );
-        let seek = if indexed { range.start_ms } else { 0 };
+        let seek = range.seek(&meta, false);
         let mut cmd = self.decode_input(source, seek, true);
         cmd.args([
             "-map",
@@ -292,11 +301,30 @@ impl Media {
         Ok(frames)
     }
 
-    fn windows(&self, source: File, range: Scan, threshold: i32) -> Result<Vec<Level>> {
+    fn windows(&self, mut source: File, range: Scan, threshold: i32) -> Result<Vec<Level>> {
         let start = range.start_ms * 48;
-        let end = range.end_ms * 48;
+        let meta = self.probe_and_rewind(&mut source)?;
+        let mut end = range.end_ms * 48;
+        if meta["format"]["format_name"]
+            .as_str()
+            .is_some_and(|name| name.starts_with("mov,"))
+        {
+            let audio = meta["streams"]
+                .as_array()
+                .and_then(|s| s.iter().find(|v| v["codec_type"] == "audio"))
+                .ok_or("missing audio stream")?;
+            let seconds = |v: &Value| v.as_str()?.parse::<f64>().ok();
+            if let Some(duration) = seconds(&audio["duration"]) {
+                let origin = seconds(&meta["format"]["start_time"]).unwrap_or_default();
+                let offset = seconds(&audio["start_time"]).unwrap_or(origin) - origin;
+                end = end.min(((duration + offset) * 48000.).round() as u64);
+                if end <= start {
+                    return Err("range begins past the audio stream".into());
+                }
+            }
+        }
         let window = range.step_ms * 48;
-        let mut cmd = self.decode(source, range.start_ms.saturating_sub(1000));
+        let mut cmd = self.decode(source, range.seek(&meta, true));
         cmd.args([
             "-map",
             "0:a:0",
@@ -316,7 +344,11 @@ impl Media {
             }
             let mut skip = 0;
             if at == start || pts.abs_diff(at) > 48 {
-                skip = at.saturating_sub(pts).min(values.len() as u64) as usize;
+                let overlap = at.saturating_sub(pts);
+                if overlap >= values.len() as u64 {
+                    return Err("audio timestamps reset within the scan".into());
+                }
+                skip = overlap as usize;
                 at = at.max(pts.min(end));
             }
             for v in &values[skip..] {

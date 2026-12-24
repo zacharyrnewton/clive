@@ -197,16 +197,16 @@ impl Media {
     }
 
     fn input_matrix(&self, source: &mut File, camera: Option<&str>) -> Result<&'static str> {
-        Ok(self.picture_probe(source, camera)?.0)
+        Self::picture_matrix(&self.probe_and_rewind(source)?, camera)
     }
 
-    fn picture_probe(
-        &self,
-        source: &mut File,
-        camera: Option<&str>,
-    ) -> Result<(&'static str, bool)> {
+    fn probe_and_rewind(&self, source: &mut File) -> Result<Value> {
         let meta = self.probe(source.try_clone()?)?;
         source.rewind()?;
+        Ok(meta)
+    }
+
+    fn picture_matrix(meta: &Value, camera: Option<&str>) -> Result<&'static str> {
         let video = meta["streams"]
             .as_array()
             .and_then(|streams| streams.iter().find(|s| s["codec_type"] == "video"))
@@ -216,22 +216,19 @@ impl Media {
         }
         let hd = video["width"].as_u64().unwrap_or(0) >= 1280
             || video["height"].as_u64().unwrap_or(0) >= 720;
-        let matrix = if hd
-            && video["color_space"].is_null()
-            && video["codec_name"] != "mjpeg"
-            && video["pix_fmt"]
-                .as_str()
-                .is_some_and(|p| p.starts_with("yuv"))
-        {
-            ":in_color_matrix=bt709"
-        } else {
-            ""
-        };
-        let indexed = !matches!(
-            meta["format"]["format_name"].as_str(),
-            Some("mpegts" | "mpeg")
-        );
-        Ok((matrix, indexed))
+        Ok(
+            if hd
+                && video["color_space"].is_null()
+                && video["codec_name"] != "mjpeg"
+                && video["pix_fmt"]
+                    .as_str()
+                    .is_some_and(|p| p.starts_with("yuv"))
+            {
+                ":in_color_matrix=bt709"
+            } else {
+                ""
+            },
+        )
     }
 
     /// Verify the bundle and report input formats, audio and video codecs,

@@ -145,8 +145,6 @@ Measurements stop at EOF. An empty range or missing stream is an error.
   (0–255) between consecutive 160 × 90 thumbnails, including black padding.
   The first value is null. `summary.max_change` gives the largest change
   and its index. Motion, a flash and a camera switch can all score highly.
-  For MPEG-TS and MPEG-PS, picture decoding starts at the beginning of
-  the file to avoid missing frames after a seek between keyframes.
 - `sheet` uses the same sampling with a limit of 64 intervals or frames.
   It writes a new PNG with up to four columns. Read `frames` left to right,
   top to bottom for each tile's timestamp. Unused cells are black.
@@ -159,6 +157,12 @@ Measurements stop at EOF. An empty range or missing stream is an error.
   delays and timestamp gaps count as silence. Packet timing jitter up to
   1 ms is treated as continuous after the first packet. Opposite channel
   polarities can cancel.
+
+Scans seek with a one-second lead-in. To preserve timing, Clive decodes
+MPEG-TS from the beginning and does the same for Matroska, WebM and Ogg
+audio. Late ranges can take longer on these files. Check `probe` for a
+usable stream first, especially on MPEG-PS. Split files with timestamp
+resets into continuous recordings before analysis.
 
 Scans write nothing by default. Append `--cache` to save measurements in
 the private work directory. Repeat with the same arguments and any page
