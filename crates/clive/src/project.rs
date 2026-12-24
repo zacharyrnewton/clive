@@ -42,6 +42,7 @@ pub struct AudioTimeline {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Source {
+    /// Slash-separated path relative to the media directory.
     pub file: String,
     /// Positive offsets read later in this file for both picture and sound.
     #[serde(default, skip_serializing_if = "is_default")]
@@ -221,6 +222,11 @@ impl AudioTimeline {
 }
 
 impl Source {
+    fn open(&self, dir: &Directory, id: &str) -> Result<File> {
+        dir.read_media(&self.file)
+            .map_err(|e| format!("cannot open source {id} ({}): {e}", self.file).into())
+    }
+
     pub(crate) fn first_sample(&self, edit: &Edit) -> i64 {
         edit.start_sample() as i64 + self.offset_ms * 48 + self.offset_samples
     }
@@ -346,6 +352,7 @@ impl Edit {
         let mut points = 0;
         let end = self.start_sample() + self.uncut_samples();
         for (id, s) in &self.sources {
+            Directory::check_media_path(&s.file).map_err(|e| format!("source {id}: {e}"))?;
             if id.is_empty()
                 || s.center_pct.is_some_and(|x| !(25..=75).contains(&x))
                 || s.gain_db.is_some_and(|v| !(-60.0..=36.0).contains(&v))
@@ -569,9 +576,7 @@ impl Snapshot {
             .flat_map(|shot| std::iter::once(&shot.angle).chain(&shot.right))
             .collect();
         for (id, s) in &self.edit.sources {
-            let mut file = dir
-                .read(&s.file)
-                .map_err(|e| format!("cannot open source {id}: {e}"))?;
+            let mut file = s.open(dir, id)?;
             let identity = stamp(&file)?;
             let prior = previous_files.get(&s.file).copied();
             let hash = match prior.and_then(|k| previous.cached(k, &identity)) {
@@ -825,10 +830,7 @@ impl Originals<'_> {
 
     pub(crate) fn open(&self, id: &str) -> Result<File> {
         let mut verified = self.verified.lock().map_err(|_| "source check failed")?;
-        let mut file = self
-            .dir
-            .read(&self.edit().sources[id].file)
-            .map_err(|e| format!("cannot open source {id}: {e}"))?;
+        let mut file = self.edit().sources[id].open(self.dir, id)?;
         let identity = stamp(&file)?;
         if verified.get(id) != Some(&identity) {
             if self.project.current.sha256.get(id) != Some(&fingerprint(&mut file)?)
