@@ -48,10 +48,10 @@ shared libraries to pipe compressed VP9 packets on the project frame clock.
 
 Audio production uses FFmpeg's native FLAC reader, parser and decoder,
 24-bit PCM encoder, WAV/RF64 muxer and audio filters, including
-`amultiply` for per-microphone gain envelopes. The synthetic
-benchmark also uses its native FLAC and AAC encoders and FLAC and MP4
-muxers. These features use the same pinned source and shared-library
-license. Include AAC encoding in the platform patent review.
+`amultiply` for per-microphone gain envelopes. MP4 and M4A exports use
+its native AAC encoder and MP4 muxer. The synthetic benchmark also uses
+the native FLAC encoder and muxer. These features use the same pinned source
+and shared-library license. Include AAC encoding in the platform patent review.
 
 Development builds use platform development packages. The local Linux build
 used [libvpx](https://chromium.googlesource.com/webm/libvpx/) 1.17.0 for VP9,

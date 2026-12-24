@@ -3,8 +3,8 @@
 Clive is a local audio and video editor for agents on Linux and macOS.
 Inspect recordings, choose a cut and render on the CPU. The Rust engine
 validates the edit, keeps microphones running across camera switches and
-writes a new WebM or WAV. Originals stay in place. No network, GPU or display is
-needed to edit.
+writes a new WebM, MP4, M4A or WAV. Originals stay in place. No network,
+GPU or display is needed to edit.
 
 This is a development build. The first interface is **clive-studio**.
 
@@ -34,8 +34,8 @@ installation. Clive never searches PATH for media tools. See the
 
 The bundle enables FFmpeg's available decoders and parsers under
 LGPL 2.1 or later. Clive uses dav1d for CPU decoding of AV1. Input
-containers are selected for local, single-file recordings. Exports remain
-VP9/Opus WebM and 24-bit PCM WAV.
+containers are selected for local, single-file recordings. See
+[Choose an export](#choose-an-export) for output formats.
 
 - Video containers include MP4/MOV, Matroska/WebM, AVI, MXF, MPEG-TS,
   MPEG-PS, DV, ASF, FLV, IVF and YUV4MPEG. Examples of video codecs are
@@ -305,8 +305,8 @@ clive-studio work work check final.wav
   of that reading and the original sample peak. Silence gives null peaks.
   Reconstruction and lossy encoding can push true peaks above the sample
   ceiling.
-- Optionally set `max_true_peak_db` from −120 to 0 dBTP. Each WAV or WebM
-  render checks the actual encoded range before publishing. An overshoot
+- Optionally set `max_true_peak_db` from −120 to 0 dBTP. Each render
+  checks the actual encoded range before publishing. An overshoot
   fails with the measured peak and limit and leaves no output. Use `show`
   and reapply the complete edit at its current revision with a lower
   `ceiling_db` or `master_db`, then render again. Omit the limit to measure
@@ -380,6 +380,46 @@ clive-studio media work sync show.clive final.webm
   `video: "copy"`, `ranges`, `frames` and `samples`. Clive checks the
   decoded frame and sample counts and enforces `max_true_peak_db` on
   the full mix before publishing the new file.
+
+## Choose an export
+
+Run `clive-studio doctor` first. Choose a preset from `presets`. If one is
+missing, `unavailable_presets` identifies the missing bundle component.
+Input codec support does not imply an encoder. The bundle cannot encode
+H.264 or MP3. Check that the destination accepts **VP9 in MP4** before
+choosing `mp4`. Use `m4a` for a podcast player that accepts AAC.
+
+| Preset | Output | Default VP9 CRF | Audio at 48 kHz |
+| --- | --- | --- | --- |
+| `preview` | WebM up to 640 px wide | 34 | Opus 96 kbps |
+| `cpu-fallback` | Full-size WebM | 25 | Opus 96 kbps |
+| `mp4` | Full-size MP4 | 25 | AAC 96 kbps |
+| `m4a` | Audio-only MP4 | — | AAC 96 kbps |
+| `wav` | WAV/RF64 | — | 24-bit PCM |
+
+The preset selects the format. Use a matching filename. For a short test,
+give start and exclusive end **output** positions before any flags. Use
+frames for video and samples for audio, even when exporting a video
+project's mix. Omit both positions for the whole project.
+
+```sh
+clive-studio media work render show.clive mp4 excerpt.mp4 30 160 --crf 30
+clive-studio media work render show.clive mp4 show.mp4 --crf 22 --audio-kbps 128
+clive-studio media work render dialogue.clive m4a episode.m4a --audio-kbps 96
+clive-studio work work probe show.mp4
+clive-studio work work check episode.m4a
+```
+
+Use `--crf` from 0 to 63 for VP9. Lower values favor detail over file size.
+Use `--audio-kbps` from 32 to 192 for the mono Opus or AAC target. Actual
+rates vary with content. Settings apply to one render and appear in its
+`export` report. Use `probe` for codecs, stream durations and available
+bit rates, and `check` for decoded counts and loudness.
+
+Clive verifies the AAC track duration in 48 kHz ticks against the requested
+`samples`. Decoders may include up to 1,023 samples of final AAC frame
+padding. In that case compare `check.samples` with the render report's
+`decoded_samples`. Use WAV for exact decoded sample cuts.
 
 ## Assemble an episode
 
@@ -468,7 +508,7 @@ Applying an edit checks every registered file and probes the streams used
 by the shared program, clips and connections. Rendering only needs originals
 for the selected range, including audio processing around its boundaries.
 Clive decodes one picture at a time, or two for a split. A cutaway replaces
-the underlying picture. WAV exports skip picture entirely.
+the underlying picture. WAV and M4A exports skip picture entirely.
 
 Run `clive-studio doctor | jq .audio_input_limit` to see how many audio
 inputs Clive will mix at once on this machine. Each connected sound or

@@ -12,7 +12,7 @@ pub use project::{
     AudioTimeline, Batch, Change, Edit, GainPoint, Gate, MasterLimiter, Project, RevisionConflict,
     Shot, Source,
 };
-pub use render::Preset;
+pub use render::{Export, Preset};
 pub use workspace::Directory;
 
 use serde_json::{Value, json};
@@ -166,6 +166,41 @@ pub struct Media {
     root: PathBuf,
 }
 
+#[derive(Default)]
+struct Capabilities {
+    mic_gate: bool,
+    input_codecs: BTreeSet<String>,
+    input_formats: BTreeSet<String>,
+    encoders: BTreeSet<String>,
+    muxers: BTreeSet<String>,
+    vp9_superframe: bool,
+}
+
+impl Capabilities {
+    fn require(&self, preset: Preset) -> Result<()> {
+        let video = preset.default_crf().is_some();
+        let audio = preset.audio_encoder();
+        let codec = if audio == "libopus" { "opus" } else { audio };
+        let muxer = preset.muxer();
+        let missing = if video && !self.encoders.contains("libvpx-vp9") {
+            "libvpx-vp9 encoder".to_owned()
+        } else if !self.encoders.contains(audio) {
+            format!("{audio} encoder")
+        } else if !self.muxers.contains(muxer) {
+            format!("{muxer} muxer")
+        } else if !self.input_codecs.contains(codec) {
+            format!("{codec} decoder")
+        } else if video && !self.input_codecs.contains("vp9") {
+            "vp9 decoder".to_owned()
+        } else if video && !self.vp9_superframe {
+            "vp9_superframe bitstream filter".to_owned()
+        } else {
+            return Ok(());
+        };
+        Err(format!("missing {missing} in media bundle, run scripts/build-media").into())
+    }
+}
+
 fn input_codec(line: &str) -> Option<&str> {
     let mut fields = line.split_whitespace();
     if !matches!(fields.next()?.as_bytes(), [b'A' | b'V', _, _, b'.', _, _]) {
@@ -286,7 +321,7 @@ impl Media {
     pub fn probe(&self, source: File) -> Result<Value> {
         let entries = concat!(
             "format=duration,start_time,size,format_name:format_tags=CLIVE_RANGE:",
-            "stream=index,codec_type,codec_name,width,height,pix_fmt,start_time,start_pts,duration,",
+            "stream=index,codec_type,codec_name,bit_rate,width,height,pix_fmt,start_time,start_pts,duration,",
             "time_base,r_frame_rate,avg_frame_rate,sample_rate,channels,nb_frames,duration_ts,bits_per_sample,bits_per_raw_sample,",
             "color_space,color_range,color_transfer,color_primaries,sample_aspect_ratio,field_order"
         );
@@ -446,29 +481,57 @@ impl Media {
     /// export presets, encoders, the simultaneous audio input budget and
     /// availability of microphone gating and local speech files.
     pub fn doctor(&self) -> Result<Value> {
-        self.check_bundle(false)
+        let caps = self.capabilities()?;
+        let mut presets = Vec::new();
+        let mut unavailable = std::collections::BTreeMap::new();
+        for preset in [
+            Preset::Preview,
+            Preset::CpuFallback,
+            Preset::Wav,
+            Preset::Mp4,
+            Preset::M4a,
+        ] {
+            match caps.require(preset) {
+                Ok(()) => presets.push(preset),
+                Err(error) => {
+                    unavailable.insert(preset, error.to_string());
+                }
+            }
+        }
+        let encoders = ["libvpx-vp9", "libopus", "pcm_s24le", "aac"]
+            .into_iter()
+            .filter(|name| caps.encoders.contains(*name))
+            .collect::<Vec<_>>();
+        Ok(json!({
+            "ffmpeg":"8.1.4", "input_codecs":caps.input_codecs, "input_formats":caps.input_formats,
+            "audio_input_limit":render::audio_input_limit(0)?.0,
+            "mic_gate":caps.mic_gate,
+            "presets":presets, "unavailable_presets":unavailable,
+            "encoders":encoders, "speech_files":speech::directory().is_ok()
+        }))
     }
 
-    fn check_bundle(&self, require_gate: bool) -> Result<Value> {
-        let input_codecs = self.decodable()?;
+    fn capabilities(&self) -> Result<Capabilities> {
+        let mut caps = Capabilities {
+            input_codecs: self.decodable()?,
+            ..Default::default()
+        };
         for codec in "flac pcm_s24be alac vorbis prores dnxhd av1".split_whitespace() {
-            if !input_codecs.contains(codec) {
+            if !caps.input_codecs.contains(codec) {
                 return Err(format!(
                     "missing {codec} decoder in media bundle, run scripts/build-media"
                 )
                 .into());
             }
         }
-        let mut input_formats = BTreeSet::new();
-        let mut mic_gate = false;
         for (option, required) in [
-            ("-encoders", "libvpx-vp9 libopus pcm_s24le pcm_f32le"),
+            ("-encoders", "pcm_f32le"),
             (
                 "-demuxers",
                 "mov matroska mp3 flac wav aiff caf ogg avi mxf mpegts ivf f32le",
             ),
-            ("-muxers", "wav f32le ivf"),
-            ("-bsfs", "vp9_superframe"),
+            ("-muxers", "f32le ivf"),
+            ("-bsfs", ""),
             (
                 "-filters",
                 "select settb scale pad format fps trim setpts atrim asetpts aresample aformat highpass volume acompressor alimiter amix asplit afade aeval adelay apad concat fade astats ebur128 blackdetect freezedetect",
@@ -482,14 +545,11 @@ impl Media {
                 _ => line.split_whitespace().nth(1),
             });
             if option == "-demuxers" {
-                input_formats.extend(names.clone().map(str::to_owned));
+                caps.input_formats.extend(names.clone().map(str::to_owned));
             }
             let available: BTreeSet<_> = names.flat_map(|name| name.split(',')).collect();
             if option == "-filters" {
-                mic_gate = available.contains("amultiply");
-                if require_gate && !mic_gate {
-                    return Err("microphone gates need amultiply, run scripts/build-media".into());
-                }
+                caps.mic_gate = available.contains("amultiply");
             }
             for item in required.split_whitespace() {
                 if !available.contains(item) {
@@ -498,14 +558,16 @@ impl Media {
                     );
                 }
             }
+            match option {
+                "-bsfs" => caps.vp9_superframe = available.contains("vp9_superframe"),
+                "-encoders" => caps
+                    .encoders
+                    .extend(available.into_iter().map(str::to_owned)),
+                "-muxers" => caps.muxers.extend(available.into_iter().map(str::to_owned)),
+                _ => {}
+            }
         }
-        Ok(json!({
-            "ffmpeg":"8.1.4", "input_codecs":input_codecs, "input_formats":input_formats,
-            "audio_input_limit":render::audio_input_limit(0)?.0,
-            "mic_gate":mic_gate,
-            "presets":["preview","cpu-fallback","wav"],
-            "encoders":["libvpx-vp9","libopus","pcm_s24le"], "speech_files":speech::directory().is_ok()
-        }))
+        Ok(caps)
     }
 }
 
