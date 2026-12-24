@@ -2,6 +2,7 @@ mod analysis;
 mod assembly;
 mod project;
 mod render;
+mod speech;
 mod workspace;
 
 pub use assembly::{Clip, Cutaway, Sound};
@@ -220,78 +221,6 @@ impl Media {
         )
     }
 
-    /// Write an offline SRT transcript with times relative to the requested excerpt.
-    pub fn transcribe(
-        &self,
-        source: File,
-        start_ms: u64,
-        duration_ms: u64,
-        mut output: File,
-    ) -> Result<()> {
-        if !(1..=7_200_000).contains(&duration_ms) {
-            return Err("transcribe 1 ms to two hours per request".into());
-        }
-        let dir = PathBuf::from(
-            env::var_os("CLIVE_SPEECH")
-                .ok_or("set CLIVE_SPEECH to your local whisper-cli and small.en.bin directory")?,
-        )
-        .canonicalize()?;
-        let speech = dir.join("whisper-cli");
-        let version = run(Command::new(&speech).arg("--version"))?;
-        if !matches!(
-            std::str::from_utf8(&version)?.trim(),
-            "whisper.cpp version: 1.9.6" | "whisper.cpp version: 1.9.6-dev"
-        ) {
-            return Err("use whisper.cpp 1.9.6 for SRT output on stdout".into());
-        }
-        let wav = run(self.decode(source, start_ms).args([
-            "-t",
-            &format!("{duration_ms}ms"),
-            "-map",
-            "0:a:0",
-            "-ac",
-            "1",
-            "-ar",
-            "16000",
-            "-c:a",
-            "pcm_s16le",
-            "-f",
-            "wav",
-            "pipe:1",
-        ]))?;
-        let mut child = Command::new(speech)
-            .arg("-m")
-            .arg(dir.join("small.en.bin"))
-            .args([
-                "-ng", "-np", "-osrt", "-t", "6", "-bs", "1", "-bo", "1", "-f", "-",
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        let mut input = child.stdin.take().unwrap();
-        let writer = std::thread::spawn(move || input.write_all(&wav));
-        let result = child.wait_with_output()?;
-        let sent = writer.join().map_err(|_| "speech input thread failed")?;
-        if !result.status.success() {
-            return Err(format!(
-                "speech analysis failed: {}",
-                String::from_utf8_lossy(&result.stderr)
-            )
-            .into());
-        }
-        sent?;
-        if result.stdout.is_empty() {
-            return Err("no speech cues returned for this excerpt".into());
-        }
-        let mut lines = std::str::from_utf8(&result.stdout)?.lines();
-        if lines.next() != Some("1") || !lines.next().is_some_and(|l| l.contains(" --> ")) {
-            return Err("expected a numbered SRT cue from whisper-cli".into());
-        }
-        output.write_all(&result.stdout)?;
-        Ok(())
-    }
-
     /// Verify the bundle and report input formats, audio and video codecs,
     /// export presets, encoders, the simultaneous audio input budget and
     /// local speech file availability.
@@ -338,16 +267,11 @@ impl Media {
                 }
             }
         }
-        let speech = env::var_os("CLIVE_SPEECH")
-            .map(PathBuf::from)
-            .is_some_and(|dir| {
-                dir.join("whisper-cli").is_file() && dir.join("small.en.bin").is_file()
-            });
         Ok(json!({
             "ffmpeg":"8.1.4", "input_codecs":input_codecs, "input_formats":input_formats,
             "audio_input_limit":render::audio_input_limit()?.0,
             "presets":["preview","cpu-fallback","wav"],
-            "encoders":["libvpx-vp9","libopus","pcm_s24le"], "speech_files":speech
+            "encoders":["libvpx-vp9","libopus","pcm_s24le"], "speech_files":speech::directory().is_ok()
         }))
     }
 }
