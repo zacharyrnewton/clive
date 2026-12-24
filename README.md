@@ -160,7 +160,9 @@ Measurements stop at EOF. An empty range or missing stream is an error.
 
 Scans seek with a one-second lead-in. To preserve timing, Clive decodes
 MPEG-TS, MPEG-PS and Ogg from the beginning and does the same for
-Matroska and WebM audio. Late ranges can take longer on these files.
+Matroska and WebM audio. Audio scans also start decoding at zero when
+the seek point precedes the first picture. Late ranges can take longer
+on these files.
 Check MPEG-PS files with `probe` first. Without a program stream map the
 bundle can mistake MPEG-2 video for MP3 audio, making both scans unusable.
 Split files with timestamp resets into continuous recordings before analysis.

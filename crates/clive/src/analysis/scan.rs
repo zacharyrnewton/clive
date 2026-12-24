@@ -31,6 +31,10 @@ pub enum Track {
     Audio { silence_db: i32 },
 }
 
+fn seconds(value: &Value) -> Option<f64> {
+    value.as_str()?.parse().ok()
+}
+
 impl Scan {
     fn validate(self, limit: usize) -> Result<()> {
         if self.start_ms >= self.end_ms
@@ -176,7 +180,7 @@ impl Media {
             return Err("use a zero-based offset below 8192 and 1..64 rows".into());
         }
         let before = stamp(&source)?;
-        let key = serde_json::to_vec(&("scan-v4", &before, track, range))?;
+        let key = serde_json::to_vec(&("scan-v5", &before, track, range))?;
         let name = format!("scan-{:x}.cache", Sha256::digest(key));
         let prior = cache.map(|work| cached(work, &name)).transpose()?.flatten();
         let hit = prior.is_some();
@@ -219,11 +223,8 @@ impl Media {
 
     fn scan_input(&self, source: File, meta: &Value, range: Scan, audio: bool) -> Command {
         let format = meta["format"]["format_name"].as_str();
+        let origin = seconds(&meta["format"]["start_time"]).unwrap_or_default();
         if matches!(format, Some("mpegts" | "mpeg" | "ogg")) {
-            let origin = meta["format"]["start_time"]
-                .as_str()
-                .and_then(|s| s.parse::<f64>().ok())
-                .unwrap_or_default();
             let mut cmd = self.decoder(source);
             cmd.args([
                 "-copyts",
@@ -234,11 +235,16 @@ impl Media {
             ]);
             return cmd;
         }
-        let seek = if audio && format == Some("matroska,webm") {
-            0
-        } else {
-            range.start_ms.saturating_sub(1000)
-        };
+        let mut seek = range.start_ms.saturating_sub(1000);
+        let before_picture = meta["streams"].as_array().is_some_and(|streams| {
+            streams.iter().any(|s| {
+                s["codec_type"] == "video"
+                    && seconds(&s["start_time"]).is_some_and(|t| t - origin > seek as f64 / 1000.)
+            })
+        });
+        if audio && (format == Some("matroska,webm") || before_picture) {
+            seek = 0;
+        }
         let mut cmd = self.decode_input(source, seek, !audio);
         cmd.args(["-copyts", "-start_at_zero"]);
         cmd
@@ -258,6 +264,8 @@ impl Media {
         let step = range.step_ms * 1000;
         let mut filters = format!("settb=1/1000000,trim=start_pts={start}:end_pts={end}");
         if step > 0 {
+            let invalid_timestamp = end + step;
+            filters += &format!(",setpts='if(lt(PTS,PREV_INPTS),{invalid_timestamp},PTS)'");
             filters += &format!(
                 ",select='if(isnan(prev_selected_pts),1,gt(floor((pts-{start})/{step}),floor((prev_selected_pts-{start})/{step})))'"
             );
@@ -279,8 +287,11 @@ impl Media {
         let mut previous = Vec::new();
         let mut frames: Vec<Frame> = Vec::new();
         Decoder::packets(cmd, |pts, current| {
-            if current.len() != PIXELS || !(start..end).contains(&pts) {
-                return Err("unexpected scan frame size or timestamp".into());
+            if current.len() != PIXELS {
+                return Err("unexpected scan frame size".into());
+            }
+            if !(start..end).contains(&pts) {
+                return Err("invalid or out-of-order frame timestamps".into());
             }
             if let Some(last) = frames.last() {
                 if last.pts_us > pts {
@@ -330,15 +341,13 @@ impl Media {
         if meta["format"]["format_name"]
             .as_str()
             .is_some_and(|name| name.starts_with("mov,"))
+            && let Some(duration) = seconds(&audio["duration"])
         {
-            let seconds = |v: &Value| v.as_str()?.parse::<f64>().ok();
-            if let Some(duration) = seconds(&audio["duration"]) {
-                let origin = seconds(&meta["format"]["start_time"]).unwrap_or_default();
-                let offset = seconds(&audio["start_time"]).unwrap_or(origin) - origin;
-                end = end.min(((duration + offset) * 48000.).round() as u64);
-                if end <= start {
-                    return Err("range begins past the audio stream".into());
-                }
+            let origin = seconds(&meta["format"]["start_time"]).unwrap_or_default();
+            let offset = seconds(&audio["start_time"]).unwrap_or(origin) - origin;
+            end = end.min(((duration + offset) * 48000.).round() as u64);
+            if end <= start {
+                return Err("range begins past the audio stream".into());
             }
         }
         let window = range.step_ms * 48;
