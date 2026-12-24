@@ -131,7 +131,7 @@ The saved edit retains a zero `start_ms` for compatibility. Use
   milliseconds. Recordings must cover the edit. In audio-only projects,
   set `"pad_silence": true` on a mic to allow a late start or early finish.
   The recording must still overlap the source range.
-- WAV always uses the speech mix. Each mic is downmixed to mono, high-pass
+- Each microphone is downmixed to mono, high-pass
   filtered at 70 Hz and compressed after gain, with 1.4× makeup gain.
   `master_db` adjusts the sum before a 0.72 peak limiter. `fade_ms` fades
   both ends. Even at zero gain, the master includes this processing.
@@ -186,6 +186,117 @@ clive-studio work work check program.webm
 clive-studio media work sync show.clive program.webm
 ```
 
+## Assemble an episode
+
+Add a `storyline` to play any part of a cut more than once or in a new order.
+This example takes a cold open from the middle of the multicamera edit
+above, adds a title and plays the whole cut with a cutaway. Put an opaque
+`card.png` and at least six seconds of `theme.wav` in the media directory.
+The music starts under the title and drops 14 dB as the dialogue returns.
+
+```sh
+clive-studio media work show show.clive |
+  jq '.frames as $end | .edit |
+      .sources.card = {file:"card.png",still:true} |
+      .sources.theme = {file:"theme.wav"} |
+      .storyline = [
+        {id:"quote",range:[140,230]},
+        {id:"title",source:"card",range:[0,60],sounds:[
+          {source:"theme",at_sample:0,samples:[0,288000],gain_db:-8,
+           fade_in_samples:9600,fade_out_samples:48000,
+           gain_points:[{at_sample:72000,db:0},{at_sample:96000,db:-14}]}
+        ]},
+        {id:"conversation",range:[0,$end],
+         b_roll:[{source:"b",at_frame:15,frames:[30,75]}]}
+      ]' |
+  clive-studio media work apply episode.clive 0
+clive-studio media work show episode.clive | jq '.layout'
+clive-studio media work render episode.clive preview opening.webm 75 240
+clive-studio media work render episode.clive wav episode.wav
+```
+
+- **Order.** Give each clip a unique, nonempty `id` of your choice. Insert,
+  remove or move objects in the list. Later clips close up automatically.
+  Copy a clip with a new ID to repeat it. Its connections move with it.
+  `show` and `apply` report the resolved output `layout`, including overlap.
+  Check `previous_layout` on a revision's dry run. Removing `storyline`
+  returns to the underlying cut if it is a valid edit on its own.
+- **Ranges.** Use half-open `[first,end]` ranges in output-rate frames for
+  picture, or 48 kHz samples for audio-only projects. Without `source`, a
+  clip reads the shared program **after** omissions and camera switches,
+  with the microphone mix intact. Ranges stay numeric when you revise the
+  underlying cut. Check them again after changing omissions.
+- **Independent originals.** A clip with `source` reads that file from
+  its own zero. Set `gain_db` on the clip to include its audio. Omit it
+  for picture alone. To start without a shared program, use `size` and
+  `rate` with no shots or time range, or `"audio": {}` and a gain on
+  each audio clip. For example, two independent five-second audio clips
+  with `"crossfade": 48000` on the second make nine seconds. Leave source
+  gains unset when there is no microphone program.
+- **Transitions.** `crossfade` on the incoming clip overlaps its start
+  with the previous clip's end in the same units as `range`. Picture
+  switches at the overlap start. Primary audio fades linearly across it.
+  Leave the first clip at zero, keep incoming and outgoing fades disjoint
+  and leave each clip some visible duration before the next starts.
+  Hard cuts fade down and back up over as much as 5 ms on each side,
+  even between adjacent ranges of the same recording. Keep continuous
+  speech in one clip when possible. Fractional rates round absolute
+  boundaries. Clive trims the last sample or adds one silent
+  sample when needed to fit a moved clip without accumulating drift.
+- **B-roll.** Each `b_roll` entry replaces picture alone at a clip-local
+  `at_frame`. `frames` selects a range in the named file at the output
+  rate. List entries in order, without overlap, within the clip's visible
+  portion. For a still, use `[0,duration]`.
+- **Music and effects.** Each `sounds` entry starts at a clip-local
+  `at_sample` in that same visible portion and can run across later clips
+  up to the end of the episode. `samples` selects a range in the file.
+  Use `gain_db`, optional non-overlapping fades and `gain_points` to duck
+  the sound. All positions use 48 kHz samples. Point zero is the start of
+  the selected sound. These fades run independently of clip crossfades.
+
+Named clips and connections read originals directly, ignoring shared
+offsets, padding and microphone processing. Their audio is downmixed to
+mono. Clive applies master gain, limiting and outer fades to the assembled
+mix. Preview and render ranges use this final output clock. An assembly
+needs at least one audio layer and supports up to 24 hours. Each connected
+sound can have up to 512 gain points of its own, separate from the 512
+shared across the microphones.
+
+### Large projects and render capacity
+
+Register media once under `sources` and reuse those keys throughout the
+edit. Leave `gain_db` off a source to keep it out of the microphone mix.
+There is no fixed count of sources, shots, clips or connections. Keep
+each edit and the saved project including history within 16 MiB.
+
+Applying an edit checks every registered file and probes the streams used
+by the shared program, clips and connections. Rendering only needs originals
+for the selected range, including audio processing around its boundaries.
+Clive decodes one picture at a time, or two for a split. A cutaway replaces
+the underlying picture. WAV exports skip picture entirely.
+
+Run `clive-studio doctor | jq .audio_input_limit` to see how many audio
+inputs Clive will mix at once on this machine. Each connected sound or
+independent clip with audio counts once. Each program clip counts all its
+enabled microphones. A crossfade between two four-mic program clips under
+music peaks at nine inputs. Adjacent clips without overlap share capacity.
+
+Clive budgets two inputs per available logical CPU with a floor of 24
+to accommodate existing mixes. The process open-file limit can lower that
+budget. Clive reserves 24 descriptors for the workspace, picture and
+encoder, then budgets three per audio input for files and pipes. This is
+an estimate. Other processes and memory pressure can still affect a render.
+You can save and revise a project that exceeds the local budget. A render
+over budget stops before encoding and reports the limiting resource,
+peak input count and 48 kHz output sample. The peak can fall in the
+limiter's preroll or lookahead. Reduce overlap or export a less demanding
+range. Raising the open-file limit helps only when it sets the budget.
+
+The render report includes `sources_used` (distinct keys), `peak_picture_inputs`
+and `peak_audio_inputs`. Storyline ranges include up to one second of earlier
+audio and 5 ms of lookahead for the master limiter. These extra samples
+don't appear in the export.
+
 ## Revise the cut
 
 `show PROJECT --edit` prints the accepted edit with Clive's shot IDs.
@@ -230,7 +341,7 @@ when the device, inode, size, modification time and change time still match.
 Use a local filesystem with reliable timestamps. CPU exports and `sync`
 read and hash the selected originals again.
 
-IDs belong to a single project. To start an alternative cut with fresh
+Shot IDs belong to a single project. To start an alternative cut with fresh
 IDs and no history, pipe the edit into a new project at revision zero.
 
 ```sh
@@ -254,8 +365,11 @@ undo stack, use the current revision from `show`, for example
   later in that file for **both** picture and sound. Cuts and omissions
   round to the nearest frame relative to the program start. Sample
   positions round from absolute frame boundaries at 48 kHz. Ties round up.
-  If the edit starts between source frames, the opening picture can come
-  from the next frame. Preview indices refer to output frames after omissions.
+  Picture timestamps round to the output frame grid. A frame captured
+  before `start_ms + offset_ms` can still be on screen at the start of the
+  edit. For example, a slide held from 0 to 4 seconds remains visible for
+  the first three seconds of a cut starting at 1 second.
+  Preview indices refer to output frames after omissions.
   Validation checks decoder availability and coverage through the rounded end of
   the edit. A stream may start later than its container. For example, if
   video begins 7 ms late and its offset is zero, set `start_ms` and the
@@ -270,7 +384,7 @@ undo stack, use the current revision from `show`, for example
   left. `center_pct` sets the horizontal crop center from 25 to 75, default
   50. Use `"still": true` for an opaque PNG or JPEG title. Picture scales
   to fit the canvas. Use even heights and widths divisible by four.
-- Only sources with `gain_db` enter the mix. Clive combines all channels
+- Only sources with `gain_db` enter the microphone mix. Clive combines all channels
   of each selected audio stream into mono. Route shared audio once.
   Each mic gets a 70 Hz high pass, gain and speech compression. Adjust
   `master_db` before the peak limiter. `fade_ms` fades picture and sound
@@ -298,7 +412,10 @@ estimate. The radius is 1–2000 ms and the signed estimate defaults to zero.
 The reported `lag_ms` includes the estimate. For example, a consistent 5044
 means use `offset_ms` of 5044 on the second source when the first uses zero.
 
-`sync` compares the edited microphone signals to a complete export.
+`sync` compares edited sources to a complete export. Its `microphones`
+map also includes named clip audio and connected sounds. It checks
+placement using the source waveforms. A quiet bed under dialogue can
+give a weak match, so check its exposed sections too.
 `compare` and `sync` sample a loud half second per minute. All three
 alignment tools analyze mono at 8 kHz and report `lag_ms` and its 48 kHz
 equivalent `lag_samples` in steps of six samples. When the first file
@@ -321,7 +438,7 @@ No models are downloaded by Clive.
 
 ### Current limits
 
-Use up to eight sources. Clive uses the first video and audio streams
+Clive uses the first video and audio streams
 in each file. Use progressive SDR video with square pixels. Check
 `field_order` in `probe` when available. Clive does not deinterlace
 video, so interlaced footage can show combing in motion. Clive rejects
@@ -333,10 +450,11 @@ use the decoder's BT.601 default. Inspect untagged footage visually.
 even for a short edit.
 Transcript requests cover up to two hours each. Projects and edit inputs
 are capped at 16 MiB including history. Branch before reaching this limit.
-Rendering runs in the foreground and decodes all active cameras, including
-omitted footage. Previews process audio from the start to preserve compressor
-state. On recordings with multi-second video gaps, a seek may miss a held
-frame. For those passages preview from the beginning. There is no
+Rendering runs in the foreground. Repeated short shots can be slow
+because switching to another camera can require a new seek.
+Each selected clip or sound still decodes audio from the start of its
+program or file to preserve processing and timing. Without a storyline,
+previews process the microphone mix from the start. There is no
 persistent worker, automatic relinking, drift correction, GUI or MCP server.
 A killed process may leave an unpublished hidden temporary file.
 
@@ -350,7 +468,11 @@ sides of the split, chroma values, tone placement, microphone lag and
 sample count. The audio benchmark generates staggered stereo FLAC and AAC
 in MP4 plus a WAV reference with a separate tone. It checks offset evidence
 across a cut, overlapping signals, gain changes, exact samples, a preview
-across the join, a revised mix and a repeat render after undo. A separate
+across the join, a revised mix and a repeat render after undo. Assembly
+tests check cutaway boundaries, unchanged dialogue under B-roll,
+crossfades, ducking and exact preview samples. They also exercise a late
+preview across 501 clips with missing off-screen cameras and a mix that
+exceeds the local input budget. A separate
 test combines an AV1 keyframe in IVF with 24-bit big-endian AIFF and checks
 the decoded WebM picture and tone. Timings are observational.
 

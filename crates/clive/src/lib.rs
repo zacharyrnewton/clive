@@ -1,8 +1,10 @@
 mod analysis;
+mod assembly;
 mod project;
 mod render;
 mod workspace;
 
+pub use assembly::{Clip, Cutaway, Sound};
 pub use project::{
     AudioTimeline, Batch, Change, Edit, GainPoint, Project, RevisionConflict, Shot, Source,
 };
@@ -98,6 +100,10 @@ impl Media {
     }
 
     fn decode(&self, source: File, start_ms: u64) -> Command {
+        self.decode_input(source, start_ms, false)
+    }
+
+    fn decode_input(&self, source: File, start_ms: u64, keep_preroll: bool) -> Command {
         let mut cmd = self.tool("ffmpeg");
         cmd.stdin(source).args([
             "-nostdin",
@@ -114,6 +120,9 @@ impl Media {
         ]);
         if start_ms > 0 {
             cmd.args(["-ss", &format!("{start_ms}ms")]);
+            if keep_preroll {
+                cmd.arg("-noaccurate_seek");
+            }
         }
         cmd.args(["-i", "fd:"]);
         cmd
@@ -284,7 +293,8 @@ impl Media {
     }
 
     /// Verify the bundle and report input formats, audio and video codecs,
-    /// export presets, encoders and local speech file availability.
+    /// export presets, encoders, the simultaneous audio input budget and
+    /// local speech file availability.
     pub fn doctor(&self) -> Result<Value> {
         let input_codecs = self.decodable()?;
         for codec in "flac pcm_s24be alac vorbis prores dnxhd av1".split_whitespace() {
@@ -297,12 +307,12 @@ impl Media {
         }
         let mut input_formats = BTreeSet::new();
         for (option, required) in [
-            ("-encoders", "libvpx-vp9 libopus pcm_s24le"),
+            ("-encoders", "libvpx-vp9 libopus pcm_s24le pcm_f32le"),
             (
                 "-demuxers",
-                "mov matroska mp3 flac wav aiff caf ogg avi mxf mpegts ivf",
+                "mov matroska mp3 flac wav aiff caf ogg avi mxf mpegts ivf f32le",
             ),
-            ("-muxers", "wav"),
+            ("-muxers", "wav f32le"),
             ("-bsfs", "vp9_superframe"),
             (
                 "-filters",
@@ -335,6 +345,7 @@ impl Media {
             });
         Ok(json!({
             "ffmpeg":"8.1.4", "input_codecs":input_codecs, "input_formats":input_formats,
+            "audio_input_limit":render::audio_input_limit()?.0,
             "presets":["preview","cpu-fallback","wav"],
             "encoders":["libvpx-vp9","libopus","pcm_s24le"], "speech_files":speech
         }))

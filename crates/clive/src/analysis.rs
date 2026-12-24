@@ -1,6 +1,6 @@
 use crate::{Directory, Media, Project, Result, run};
 use serde_json::{Value, json};
-use std::fs::File;
+use std::{collections::BTreeMap, fs::File};
 
 const HZ: usize = 8000;
 const COUNT: &str = "astats=measure_perchannel=none:measure_overall=Number_of_samples";
@@ -104,37 +104,71 @@ impl Media {
         Ok(json!(discover(&a, &b, at_ms)?))
     }
 
-    /// Compare each edited microphone to a complete export at sampled positions.
+    /// Compare each used audio source to a complete export on the assembled output clock.
     pub fn sync(&self, project: &Project, media: &Directory, export: File) -> Result<Value> {
         let edit = project.edit();
         let expected = edit.sample_count()?;
         if expected > 7200 * 48000 {
             return Err("sync supports up to two hours of output".into());
         }
+        let plan = edit.assembly()?;
+        let inputs = project.originals(media, false);
         let mix = self.waveform(export)?;
         let mut tracks = serde_json::Map::new();
+        let tick = |n| crate::project::round(n, 1, 6) as usize;
+        let mut layers = BTreeMap::<_, Vec<_>>::new();
+        if let Some(plan) = &plan {
+            for layer in &plan.audio {
+                layers.entry(layer.source).or_default().push(layer);
+            }
+        }
         for (id, source) in &edit.sources {
-            if source.gain_db.is_none() {
+            let mut spans = vec![];
+            if source.gain_db.is_some() {
+                let mut kept = 0;
+                for [from, to] in edit.audio_spans() {
+                    let start = source.first_sample(edit) + from as i64;
+                    let end = kept + to - from;
+                    if plan.is_some() {
+                        for layer in layers.get(&None).into_iter().flatten() {
+                            let a = kept.max(layer.from);
+                            let b = end.min(layer.from + layer.read_samples);
+                            if a < b {
+                                spans.push((
+                                    layer.at + a - layer.from,
+                                    start + (a - kept) as i64,
+                                    b - a,
+                                    source.pad_silence,
+                                ));
+                            }
+                        }
+                    } else {
+                        spans.push((kept, start, to - from, source.pad_silence));
+                    }
+                    kept = end;
+                }
+            }
+            for layer in layers.get(&Some(id.as_str())).into_iter().flatten() {
+                spans.push((layer.at, layer.from as i64, layer.read_samples, false));
+            }
+            if spans.is_empty() {
                 continue;
             }
-            let audio = self.waveform(project.original(media, id, false)?)?;
-            let mut reference = Vec::new();
-            let mut kept = 0;
-            for [from, to] in edit.audio_spans() {
-                let start = source.first_sample(edit) + from as i64;
+            let audio = self.waveform(inputs.open(id)?)?;
+            let mut reference = vec![0.; tick(expected)];
+            for (at, start, length, pad) in spans {
                 let first = start.div_euclid(6) + i64::from(start.rem_euclid(6) >= 3);
-                kept += to - from;
-                let end = crate::project::round(kept, 1, 6) as usize;
-                let length = end - reference.len();
-                let last = first + length as i64;
-                if !source.pad_silence && (first < 0 || last > audio.len() as i64 + 1) {
-                    return Err("microphone ends early".into());
+                let window = &mut reference[tick(at)..tick(at + length)];
+                let last = first + window.len() as i64;
+                if !pad && (first < 0 || last > audio.len() as i64 + 1) {
+                    return Err(format!("audio ends early for {id}").into());
                 }
-                let offset = reference.len() + (-first).clamp(0, length as i64) as usize;
-                reference.resize(end, 0.);
+                let offset = (-first).clamp(0, window.len() as i64) as usize;
                 let block = &audio[first.clamp(0, audio.len() as i64) as usize
                     ..last.clamp(0, audio.len() as i64) as usize];
-                reference[offset..offset + block.len()].copy_from_slice(block);
+                for (dst, sample) in window[offset..].iter_mut().zip(block) {
+                    *dst += sample;
+                }
             }
             tracks.insert(id.clone(), json!(alignment(&reference, &mix, 100, 0)));
         }

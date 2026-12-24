@@ -26,6 +26,7 @@ const USAGE: &str = "clive-studio MEDIA_DIR WORK_DIR <command>
 
 Use a .clive project filename. Pipe one edit, pass - for interactive stdin or supply EDIT.json.
 Read revision and edit together with show PROJECT. Add --edit for just the JSON accepted by apply.
+Use storyline to order clips with attached sounds and B-roll. Show includes the resolved layout.
 Omit id for new shots. Keep assigned IDs when editing. Labels are optional and may repeat.";
 
 fn execute(args: &[String]) -> Result<Value> {
@@ -57,7 +58,7 @@ fn execute(args: &[String]) -> Result<Value> {
             return Ok(serde_json::to_value(p.edit())?);
         }
         return Ok(
-            json!({"revision":p.revision,"frames":p.edit().frames()?,"samples":p.edit().sample_count()?,"edit":p.edit(),"log":p.log()}),
+            json!({"revision":p.revision,"frames":p.edit().frames()?,"samples":p.edit().sample_count()?,"edit":p.edit(),"log":p.log(),"layout":p.edit().layout()?}),
         );
     }
     let tools = Media::bundled()?;
