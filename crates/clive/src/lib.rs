@@ -106,7 +106,7 @@ impl Media {
         self.decode_input(source, start_ms, false)
     }
 
-    fn decode_input(&self, source: File, start_ms: u64, keep_preroll: bool) -> Command {
+    fn decoder(&self, source: File) -> Command {
         let mut cmd = self.tool("ffmpeg");
         cmd.stdin(source).args([
             "-nostdin",
@@ -121,6 +121,11 @@ impl Media {
             "-protocol_whitelist",
             "fd",
         ]);
+        cmd
+    }
+
+    fn decode_input(&self, source: File, start_ms: u64, keep_preroll: bool) -> Command {
+        let mut cmd = self.decoder(source);
         if start_ms > 0 {
             cmd.args(["-ss", &format!("{start_ms}ms")]);
             if keep_preroll {

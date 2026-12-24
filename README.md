@@ -159,8 +159,8 @@ Measurements stop at EOF. An empty range or missing stream is an error.
   polarities can cancel.
 
 Scans seek with a one-second lead-in. To preserve timing, Clive decodes
-MPEG-TS from the beginning and does the same for Matroska, WebM and Ogg
-audio. Late ranges can take longer on these files. Check `probe` for a
+MPEG-TS and Ogg from the beginning and does the same for Matroska and
+WebM audio. Late ranges can take longer on these files. Check `probe` for a
 usable stream first, especially on MPEG-PS. Split files with timestamp
 resets into continuous recordings before analysis.
 

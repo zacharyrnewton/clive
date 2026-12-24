@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::{Read, Write},
-    process::Stdio,
+    process::{Command, Stdio},
 };
 
 const ROWS: usize = 8192;
@@ -32,14 +32,6 @@ pub enum Track {
 }
 
 impl Scan {
-    fn seek(self, meta: &Value, audio: bool) -> u64 {
-        match meta["format"]["format_name"].as_str() {
-            Some("mpegts" | "mpeg") => 0,
-            Some("matroska,webm" | "ogg") if audio => 0,
-            _ => self.start_ms.saturating_sub(1000),
-        }
-    }
-
     fn validate(self, limit: usize) -> Result<()> {
         if self.start_ms >= self.end_ms
             || self.end_ms > 86_400_000
@@ -86,11 +78,11 @@ impl Measurements {
     fn report(&self, page: Option<[usize; 2]>) -> Result<Value> {
         let (count, summary) = match self {
             Self::Video(frames) => {
-                let largest = frames
-                    .iter()
-                    .enumerate()
-                    .skip(1)
-                    .max_by(|(_, a), (_, b)| a.change.partial_cmp(&b.change).unwrap());
+                let largest = frames.iter().enumerate().skip(1).max_by(|(_, a), (_, b)| {
+                    a.change
+                        .unwrap_or_default()
+                        .total_cmp(&b.change.unwrap_or_default())
+                });
                 (
                     frames.len(),
                     json!({
@@ -184,7 +176,7 @@ impl Media {
             return Err("use a zero-based offset below 8192 and 1..64 rows".into());
         }
         let before = stamp(&source)?;
-        let key = serde_json::to_vec(&("scan-v3", &before, track, range))?;
+        let key = serde_json::to_vec(&("scan-v4", &before, track, range))?;
         let name = format!("scan-{:x}.cache", Sha256::digest(key));
         let prior = cache.map(|work| cached(work, &name)).transpose()?.flatten();
         let hit = prior.is_some();
@@ -225,6 +217,33 @@ impl Media {
         Ok(report)
     }
 
+    fn scan_input(&self, source: File, meta: &Value, range: Scan, audio: bool) -> Command {
+        let format = meta["format"]["format_name"].as_str();
+        if matches!(format, Some("mpegts" | "mpeg" | "ogg")) {
+            let origin = meta["format"]["start_time"]
+                .as_str()
+                .and_then(|s| s.parse::<f64>().ok())
+                .unwrap_or_default();
+            let mut cmd = self.decoder(source);
+            cmd.args([
+                "-copyts",
+                "-itsoffset",
+                &format!("{:.6}", -origin),
+                "-i",
+                "fd:",
+            ]);
+            return cmd;
+        }
+        let seek = if audio && format == Some("matroska,webm") {
+            0
+        } else {
+            range.start_ms.saturating_sub(1000)
+        };
+        let mut cmd = self.decode_input(source, seek, !audio);
+        cmd.args(["-copyts", "-start_at_zero"]);
+        cmd
+    }
+
     fn frames(
         &self,
         mut source: File,
@@ -246,8 +265,7 @@ impl Media {
         filters += &format!(
             ",scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease:flags=area{matrix},format=rgb24,pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2"
         );
-        let seek = range.seek(&meta, false);
-        let mut cmd = self.decode_input(source, seek, true);
+        let mut cmd = self.scan_input(source, &meta, range, false);
         cmd.args([
             "-map",
             "0:v:0",
@@ -324,7 +342,7 @@ impl Media {
             }
         }
         let window = range.step_ms * 48;
-        let mut cmd = self.decode(source, range.seek(&meta, true));
+        let mut cmd = self.scan_input(source, &meta, range, true);
         cmd.args([
             "-map",
             "0:a:0",

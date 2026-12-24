@@ -62,8 +62,6 @@ impl Decoder {
             child_fd: 3,
         }])?;
         let mut decoder = Self::start(cmd.args([
-            "-copyts",
-            "-start_at_zero",
             "-enc_time_base",
             "filter",
             "-stats_mux_pre",
