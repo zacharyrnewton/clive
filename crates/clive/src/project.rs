@@ -882,6 +882,7 @@ impl Project {
 
     pub(crate) fn render_id(&self) -> Result<String> {
         let mut hash = Sha256::new();
+        hash.update(b"picture-timing-v2");
         serde_json::to_writer(
             &mut hash,
             &(self.revision, self.edit(), &self.current.sha256),

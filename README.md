@@ -367,10 +367,12 @@ clive-studio media work sync show.clive final.webm
   times out, retry just that span or split it into smaller ranges.
 - Settle the mix before rendering. Any edit, even a gain change, creates a
   new revision and requires rendering every part again.
-- Use explicit bounds and the same saved revision for every part. Clive
-  records the bounds and a digest of the revision, edit and original
-  fingerprints in the WebM. Previews, older untagged exports, gaps,
-  overlaps and incompatible pictures fail. Keep the parts unmodified.
+- Use explicit bounds and the same saved revision for every part. Render
+  all parts again if you upgrade from a version with different frame
+  timing. Clive records the bounds and a digest of the frame timing
+  version, revision, edit and original fingerprints in the WebM.
+  Clive rejects previews, older untagged exports, gaps, overlaps and
+  incompatible pictures. Keep the parts unmodified.
   Clive opens one file per part to verify coverage before starting the mix.
 - Clive copies the VP9 frames from each keyframe start onto one continuous
   frame clock. It ignores the parts’ audio and renders one full Opus mix
@@ -588,16 +590,17 @@ undo stack, use the current revision from `show`, for example
   timestamps and can differ from the render on irregular recordings.
   After a steady run, Clive waits for the next packet to confirm a
   timestamp change under 100 ms. If the current packet lasts at most
-  50 ms and the shift is shorter, Clive waits for two. This can delay correction
-  of a real gap or overlap by one or two packets. During jitter, Clive
-  averages offsets until five consecutive intervals agree with the
-  sample count to within 1 ms. A gap during jitter can be corrected in
-  stages. Repeated timestamp errors can still look like a real shift.
+  50 ms and the shift is shorter, Clive waits for two. This can delay
+  correction of a real gap or overlap by one or two packets. At startup
+  and during jitter, Clive averages offsets until five consecutive
+  intervals agree with the sample count to within 1 ms. Clive may
+  correct a gap in stages on a jittery recording. Repeated timestamp
+  errors can still look like a real shift.
   Clive adjusts the sample rate by up to 0.1% for small errors on the
-  smoothed clock. It inserts silence or
-  removes samples for gaps or overlaps of about 10 ms or more. A sustained
-  5 ms shift can take several seconds to correct. Clive trims the tail or
-  adds silence to match the decoded packet end with 1 ms tolerance.
+  smoothed clock. It inserts silence or removes samples for gaps or
+  overlaps of about 10 ms or more. A sustained 5 ms shift can take
+  several seconds to correct. Clive trims the tail or adds silence to
+  match the decoded packet end with 1 ms tolerance.
   FFmpeg can remove jumps over 10 seconds in MPEG-TS, MPEG-PS and Ogg
   before Clive sees them. Clive decodes Matroska, WebM and MPEG-PS audio
   from the start to avoid inaccurate seeks. Late excerpts can take longer

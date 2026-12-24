@@ -20,7 +20,7 @@ impl Media {
             .ok_or("expected a bounded Clive cpu-fallback render")?;
         let (project, bounds) = tag.split_once(':').ok_or("invalid range tag")?;
         if project != id {
-            return Err("range belongs to a different edit or revision".into());
+            return Err("range uses a different edit, revision or frame timing. Render all parts again with this version of Clive".into());
         }
         let (first, end) = bounds.split_once(':').ok_or("invalid frame bounds")?;
         let (first, end) = (first.parse::<u64>()?, end.parse::<u64>()?);
