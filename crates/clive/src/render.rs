@@ -1,3 +1,4 @@
+mod ranges;
 mod trace;
 pub(crate) use trace::timestamp;
 
@@ -25,6 +26,12 @@ pub enum Preset {
     Preview,
     CpuFallback,
     Wav,
+}
+
+#[derive(Clone, Copy)]
+enum Export<'a> {
+    Render(Preset, Option<[u64; 2]>),
+    Assemble(&'a Directory, &'a [String]),
 }
 
 pub(crate) struct Decoder {
@@ -95,7 +102,7 @@ impl Decoder {
         }
         let status = decoder.child.wait()?;
         if !status.success() {
-            let log = decoder.errors.take().unwrap().join().unwrap_or_default();
+            let log = decoder.diagnostics();
             return Err(format!("decode failed ({status}): {}", log.trim()).into());
         }
         Ok(())
@@ -114,20 +121,23 @@ impl Decoder {
         }
         let status = self.child.wait()?;
         if !status.success() {
-            let errors = self.errors.take().unwrap().join().unwrap_or_default();
+            let errors = self.diagnostics();
             return Err(format!("video decode failed ({status}): {}", errors.trim()).into());
         }
         Ok(false)
     }
 
+    fn diagnostics(&mut self) -> String {
+        self.errors
+            .take()
+            .and_then(|t| t.join().ok())
+            .unwrap_or_default()
+    }
+
     fn read(&mut self, data: &mut [u8]) -> Result<()> {
         if let Err(error) = self.child.stdout.as_mut().unwrap().read_exact(data) {
             let _ = self.child.kill();
-            let message = self
-                .errors
-                .take()
-                .and_then(|t| t.join().ok())
-                .unwrap_or_default();
+            let message = self.diagnostics();
             let detail = if message.is_empty() {
                 error.to_string()
             } else {
@@ -285,14 +295,17 @@ fn views<'a>(
         })
 }
 
-pub(crate) fn audio_input_limit() -> Result<(usize, &'static str)> {
+pub(crate) fn audio_input_limit(open_ranges: usize) -> Result<(usize, &'static str)> {
     use nix::sys::resource::{Resource, getrlimit};
     const RESERVED_FDS: usize = 24;
     const FDS_PER_INPUT: usize = 3;
     const MIN_CPU_BUDGET: usize = 24;
     let (files, _) = getrlimit(Resource::RLIMIT_NOFILE)?;
     let files = usize::try_from(files).unwrap_or(usize::MAX);
-    let descriptors = files.saturating_sub(RESERVED_FDS) / FDS_PER_INPUT;
+    let descriptors = files
+        .saturating_sub(RESERVED_FDS)
+        .saturating_sub(open_ranges)
+        / FDS_PER_INPUT;
     let cpus = std::thread::available_parallelism().map_or(1, usize::from);
     let cpu_budget = (2 * cpus).max(MIN_CPU_BUDGET);
     Ok(if descriptors < cpu_budget {
@@ -313,6 +326,7 @@ fn audio_inputs<'a>(
     plan: Option<&'a Assembly<'a>>,
     microphones: &[&'a str],
     range: Range,
+    open_ranges: usize,
 ) -> Result<(usize, BTreeSet<&'a str>)> {
     let mut required = BTreeSet::new();
     let mut program = plan.is_none();
@@ -344,11 +358,16 @@ fn audio_inputs<'a>(
             }
         }
     }
-    let (limit, constraint) = audio_input_limit()?;
+    let (limit, constraint) = audio_input_limit(open_ranges)?;
     if peak > limit {
+        let advice = if constraint == "open-file limit" && open_ranges > 0 {
+            "Raise the open-file limit or render fewer, larger ranges"
+        } else {
+            "Reduce overlapping sounds or microphones"
+        };
         return Err(format!(
             "mix needs {peak} simultaneous audio inputs at sample {at} on the 48 kHz output clock. \
-             The {constraint} allows {limit}. Reduce overlapping sounds or microphones"
+             The {constraint} allows {limit}. {advice}"
         )
         .into());
     }
@@ -548,17 +567,20 @@ impl Media {
 
     fn encoder(
         &self,
-        edit: &Edit,
+        project: &Project,
         audio: AudioInput,
         range: &Range,
-        preset: Preset,
+        export: Export,
         total: u64,
     ) -> Result<Command> {
+        let edit = project.edit();
         let [w, h] = edit.size;
         let [n, d] = edit.rate;
-        let wav = matches!(preset, Preset::Wav);
+        let wav = matches!(export, Export::Render(Preset::Wav, _));
         let mut cmd = self.encode_command();
-        if !wav {
+        if matches!(export, Export::Assemble(..)) {
+            cmd.args(["-f", "ivf", "-i", "pipe:0"]);
+        } else if !wav {
             cmd.args([
                 "-f",
                 "rawvideo",
@@ -626,6 +648,45 @@ impl Media {
             first - origin,
             end - origin
         ));
+        if !wav {
+            cmd.args(["-r", &format!("{n}/{d}")]);
+        }
+        let webm = [
+            "-c:a", "libopus", "-b:a", "96k", "-ar", "48000", "-f", "webm",
+        ];
+        let preset = match export {
+            Export::Assemble(..) => {
+                cmd.args([
+                    "-filter_complex",
+                    &filters,
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    "[mix]",
+                    "-map_metadata",
+                    "-1",
+                    "-map_chapters",
+                    "-1",
+                    "-c:v",
+                    "copy",
+                    "-colorspace",
+                    "bt709",
+                    "-color_trc",
+                    "bt709",
+                    "-color_primaries",
+                    "bt709",
+                ])
+                .args(webm);
+                return Ok(cmd);
+            }
+            Export::Render(preset, _) => preset,
+        };
+        if let Export::Render(Preset::CpuFallback, Some([first, end])) = export {
+            cmd.args([
+                "-metadata",
+                &format!("CLIVE_RANGE={}:{first}:{end}", project.render_id()?),
+            ]);
+        }
         let (speed, quality) = match preset {
             Preset::Wav => {
                 cmd.args([
@@ -645,7 +706,6 @@ impl Media {
                     "auto",
                     "-f",
                     "wav",
-                    "fd:",
                 ]);
                 return Ok(cmd);
             }
@@ -655,7 +715,8 @@ impl Media {
         filters.push_str(";[0:v]format=yuv420p");
         if fade > 0 {
             let start = (total - fade) as f64 / 48000.;
-            filters.push_str(&format!(",setpts=PTS+{},fade=in:st=0:d={}ms,fade=out:st={start:.6}:d={}ms,setpts=PTS-STARTPTS",range.first,edit.fade_ms,edit.fade_ms));
+            let duration = edit.fade_ms.max((1000 * d).div_ceil(n));
+            filters.push_str(&format!(",setpts=PTS+{},fade=in:st=0:d={duration}ms,fade=out:st={start:.6}:d={duration}ms,setpts=PTS-STARTPTS",range.first));
         }
         if matches!(preset, Preset::Preview) && w > 640 {
             filters.push_str(",scale=640:-2");
@@ -690,16 +751,8 @@ impl Media {
             quality,
             "-b:v",
             "0",
-            "-c:a",
-            "libopus",
-            "-b:a",
-            "96k",
-            "-ar",
-            "48000",
-            "-f",
-            "webm",
-            "fd:",
-        ]);
+        ])
+        .args(webm);
         Ok(cmd)
     }
 
@@ -867,15 +920,45 @@ impl Media {
         &self,
         project: &Project,
         src: &Directory,
-        mut output: File,
+        output: File,
         preset: Preset,
         span: Option<[u64; 2]>,
+    ) -> Result<Value> {
+        self.export(project, src, output, Export::Render(preset, span))
+    }
+
+    /// Copy ordered, contiguous cpu-fallback WebM ranges from the work directory
+    /// and mix the full project audio from originals. Supply a fresh file from [Directory::create].
+    pub fn assemble(
+        &self,
+        project: &Project,
+        src: &Directory,
+        work: &Directory,
+        output: File,
+        parts: &[String],
+    ) -> Result<Value> {
+        if parts.len() < 2 {
+            return Err("supply at least two rendered ranges".into());
+        }
+        self.export(project, src, output, Export::Assemble(work, parts))
+    }
+
+    fn export(
+        &self,
+        project: &Project,
+        src: &Directory,
+        mut output: File,
+        export: Export,
     ) -> Result<Value> {
         let timer = Instant::now();
         self.doctor()?;
         let edit = project.edit();
-        let wav = matches!(preset, Preset::Wav);
-        let preview = matches!(preset, Preset::Preview);
+        let wav = matches!(export, Export::Render(Preset::Wav, _));
+        let preview = matches!(export, Export::Render(Preset::Preview, _));
+        let (span, part_count) = match export {
+            Export::Render(_, span) => (span, 0),
+            Export::Assemble(_, parts) => (None, parts.len()),
+        };
         if edit.audio.is_some() && !wav {
             return Err("choose wav for an audio-only edit".into());
         }
@@ -905,14 +988,19 @@ impl Media {
                 end: (clock(end) + LIMITER_LOOKAHEAD).min(samples),
             }
         };
-        let (peak_audio, mut required) = audio_inputs(plan.as_ref(), &inputs.microphones, mix)?;
+        let (peak_audio, mut required) =
+            audio_inputs(plan.as_ref(), &inputs.microphones, mix, part_count)?;
+        let ranges = match export {
+            Export::Render(..) => Vec::new(),
+            Export::Assemble(work, parts) => self.open_ranges(project, work, parts, frames)?,
+        };
         let program = [Picture {
             source: None,
             at: 0,
             from: 0,
             length: frames,
         }];
-        let pieces = if wav {
+        let pieces = if wav || matches!(export, Export::Assemble(..)) {
             &[][..]
         } else {
             plan.as_ref().map_or(program.as_slice(), |p| &p.picture)
@@ -940,7 +1028,8 @@ impl Media {
             (AudioInput::Dialogue(inputs.microphones()?), None)
         };
         let mut child = self
-            .encoder(edit, audio, &range, preset, samples)?
+            .encoder(project, audio, &range, export, samples)?
+            .arg("fd:")
             .stdin(if wav { Stdio::null() } else { Stdio::piped() })
             .stdout(output.try_clone()?)
             .stderr(Stdio::piped())
@@ -960,7 +1049,10 @@ impl Media {
                         .inspect_err(|_| stop())
                 })
             });
-            let sent = video.map_or(Ok(()), |pipe| self.pictures(inputs, views, pipe));
+            let sent = video.map_or(Ok(()), |pipe| match export {
+                Export::Render(..) => self.pictures(inputs, views, pipe),
+                Export::Assemble(..) => self.copy_ranges(ranges, edit.rate, frames, pipe),
+            });
             if sent.is_err() {
                 stop();
             }
@@ -988,7 +1080,8 @@ impl Media {
             return Err(format!("encode failed: {cause} {errors}").trim_end().into());
         }
         output.rewind()?;
-        let audio = self.rendered_audio(output)?;
+        let expected_frames = matches!(export, Export::Assemble(..)).then_some(frames);
+        let audio = self.measure_render(output, expected_frames)?;
         let expected = clock(end) - clock(first);
         if audio.samples != expected {
             return Err(format!(
@@ -1013,6 +1106,10 @@ impl Media {
         });
         if !wav {
             report["frames"] = json!(end - first);
+        }
+        if let Export::Assemble(_, parts) = export {
+            report["ranges"] = json!(parts.len());
+            report["video"] = json!("copy");
         }
         Ok(report)
     }

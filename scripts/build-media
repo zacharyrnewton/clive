@@ -23,7 +23,7 @@ cd "ffmpeg-$version"
     --enable-demuxer=mov,matroska,avi,asf,flv,mxf,dv,mpegps,mpegts,ivf,yuv4mpegpipe \
     --enable-demuxer=wav,w64,aiff,caf,au,flac,mp3,ogg,aac,loas,ac3,eac3,dts,amr,ape,wv,tta \
     --enable-demuxer=image_png_pipe,image_jpeg_pipe,rawvideo,pcm_f32le \
-    --enable-bsf=vp9_superframe --enable-indev=lavfi --enable-muxer=null,flac,mp4,webm,wav,pcm_f32le,rawvideo,image2pipe \
+    --enable-bsf=vp9_superframe --enable-indev=lavfi --enable-muxer=ivf,null,flac,mp4,webm,wav,pcm_f32le,rawvideo,image2pipe \
     --enable-encoder=wrapped_avframe,flac,aac,pcm_s24le,libvpx_vp9,libopus,pcm_s16le,pcm_f32le,png,rawvideo \
     --enable-filter=select,settb,scale,pad,format,fps,setsar,trim,setpts,atrim,asetpts,aresample,aformat,transpose,hflip,vflip,rotate,ebur128,astats,blackdetect,freezedetect,highpass,volume,alimiter,acompressor,afade,aeval,apad,adelay,amix,asplit,concat,fade,crop,sine
 grep -Fqx '#define FFMPEG_LICENSE "LGPL version 2.1 or later"' config.h || {

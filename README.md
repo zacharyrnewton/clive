@@ -320,6 +320,37 @@ clive-studio work work check program.webm
 clive-studio media work sync show.clive program.webm
 ```
 
+### Finish a long render in ranges
+
+Rebuild the media bundle and CLI together before rendering. Read `frames`
+and `revision` with `show`. The cut above has 318 output frames. Render
+adjoining parts in the work directory and pass them in timeline order.
+
+```sh
+clive-studio media work render show.clive cpu-fallback part-1.webm 0 137
+clive-studio media work render show.clive cpu-fallback part-2.webm 137 318
+clive-studio media work assemble show.clive final.webm part-1.webm part-2.webm
+clive-studio work work check final.webm
+clive-studio media work sync show.clive final.webm
+```
+
+- Supply two or more parts. The first starts at frame zero. Each exclusive
+  end is the next start, and the last end must equal `frames`. If a job
+  times out, retry just that span or split it into smaller ranges.
+- Settle the mix before rendering. Any edit, even a gain change, creates a
+  new revision and requires rendering every part again.
+- Use explicit bounds and the same saved revision for every part. Clive
+  records the bounds and a digest of the revision, edit and original
+  fingerprints in the WebM. Previews, older untagged exports, gaps,
+  overlaps and incompatible pictures fail. Keep the parts unmodified.
+  Clive opens one file per part to verify coverage before starting the mix.
+- Clive copies the VP9 frames from each keyframe start onto one continuous
+  frame clock. It ignores the parts’ audio and renders one full Opus mix
+  from the original audio sources. Keep those available. The report gives
+  `video: "copy"`, `ranges`, `frames` and `samples`. Clive checks the
+  decoded frame and sample counts and enforces `max_true_peak_db` on
+  the full mix before publishing the new file.
+
 ## Assemble an episode
 
 Add a `storyline` to play any part of a cut more than once or in a new order.
@@ -418,7 +449,8 @@ music peaks at nine inputs. Adjacent clips without overlap share capacity.
 Clive budgets two inputs per available logical CPU with a floor of 24
 to accommodate existing mixes. The process open-file limit can lower that
 budget. Clive reserves 24 descriptors for the workspace, picture and
-encoder, then budgets three per audio input for files and pipes. This is
+encoder, plus one per range during assembly. It then budgets three per
+audio input for files and pipes. This is
 an estimate. Other processes and memory pressure can still affect a render.
 You can save and revise a project that exceeds the local budget. A render
 over budget stops before encoding and reports the limiting resource,

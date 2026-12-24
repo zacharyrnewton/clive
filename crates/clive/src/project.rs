@@ -827,6 +827,15 @@ impl Project {
         &self.log
     }
 
+    pub(crate) fn render_id(&self) -> Result<String> {
+        let mut hash = Sha256::new();
+        serde_json::to_writer(
+            &mut hash,
+            &(self.revision, self.edit(), &self.current.sha256),
+        )?;
+        Ok(format!("{:x}", hash.finalize()))
+    }
+
     pub(crate) fn originals<'a>(&'a self, dir: &'a Directory, preview: bool) -> Originals<'a> {
         Originals {
             project: self,

@@ -151,7 +151,7 @@ impl Media {
     /// Return stream and container metadata from an open source.
     pub fn probe(&self, source: File) -> Result<Value> {
         let entries = concat!(
-            "format=duration,start_time,size,format_name:",
+            "format=duration,start_time,size,format_name:format_tags=CLIVE_RANGE:",
             "stream=index,codec_type,codec_name,width,height,pix_fmt,start_time,duration,",
             "time_base,r_frame_rate,avg_frame_rate,sample_rate,channels,nb_frames,duration_ts,bits_per_sample,bits_per_raw_sample,",
             "color_space,color_range,color_transfer,color_primaries,sample_aspect_ratio,field_order"
@@ -257,7 +257,7 @@ impl Media {
                 "-demuxers",
                 "mov matroska mp3 flac wav aiff caf ogg avi mxf mpegts ivf f32le",
             ),
-            ("-muxers", "wav f32le"),
+            ("-muxers", "wav f32le ivf"),
             ("-bsfs", "vp9_superframe"),
             (
                 "-filters",
@@ -285,7 +285,7 @@ impl Media {
         }
         Ok(json!({
             "ffmpeg":"8.1.4", "input_codecs":input_codecs, "input_formats":input_formats,
-            "audio_input_limit":render::audio_input_limit()?.0,
+            "audio_input_limit":render::audio_input_limit(0)?.0,
             "presets":["preview","cpu-fallback","wav"],
             "encoders":["libvpx-vp9","libopus","pcm_s24le"], "speech_files":speech::directory().is_ok()
         }))

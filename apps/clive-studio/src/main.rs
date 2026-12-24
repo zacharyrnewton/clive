@@ -15,6 +15,7 @@ const USAGE: &str = "clive-studio MEDIA_DIR WORK_DIR <command>
   show PROJECT [--edit]
   render PROJECT preview|cpu-fallback OUT.webm [FIRST_FRAME END_FRAME]
   render PROJECT wav OUT.wav [FIRST_SAMPLE END_SAMPLE]
+  assemble PROJECT OUT.webm RANGE.webm RANGE.webm [...]
   probe FILE
   scan video FILE START_MS END_MS STEP_MS [--page OFFSET COUNT] [--cache]
   scan audio FILE START_MS END_MS WINDOW_MS SILENCE_DB [--page OFFSET COUNT] [--cache]
@@ -109,6 +110,10 @@ fn execute(args: &[String]) -> Result<Value> {
                 _ => return Err(USAGE.into()),
             };
             return dst.create(out, |f| tools.render(&project, &src, f, preset, span));
+        }
+        ("assemble", [name, out, parts @ ..]) => {
+            let project = Project::load(&dst, name)?;
+            return dst.create(out, |f| tools.assemble(&project, &src, &dst, f, parts));
         }
         ("doctor", []) => return tools.doctor(),
         ("probe", [file]) => return tools.probe(src.read_media(file)?),
@@ -233,6 +238,10 @@ fn main() -> ExitCode {
                 "apply" | "undo" | "redo" | "upgrade" => (
                     "edit_failed",
                     "Check the edit and current revision with show.",
+                ),
+                "assemble" => (
+                    "assembly_failed",
+                    "Check the reported error, mix settings, original audio and ordered cpu-fallback ranges for this revision.",
                 ),
                 "render" => (
                     "render_failed",

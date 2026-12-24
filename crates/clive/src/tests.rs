@@ -1580,3 +1580,113 @@ fn scan_bounds_audio_pages_and_invalidates_cached_measurements() -> Result<()> {
     assert_eq!(updated["summary"]["silent_samples"], 48480);
     Ok(())
 }
+
+#[test]
+#[ignore = "requires scripts/build-media"]
+fn range_assembly_copies_packets_and_matches_continuous_picture_and_audio() -> Result<()> {
+    let media = Media::bundled()?;
+    let temp = Scratch::new();
+    let dir = Directory::open(&temp.0)?;
+    dir.create("cam.webm", |out| media.fixture(out, 50, 440, "bt709", 1))?;
+    let edit = serde_json::from_value(json!({
+        "size":[640,360],"rate":[30000,1001],"fade_ms":10,
+        "master_limiter":{"ceiling_db":-6},"max_true_peak_db":-1,
+        "sources":{"cam":{"file":"cam.webm"}},
+        "storyline":[
+            {"id":"intro","source":"cam","range":[55,80],"gain_db":0},
+            {"id":"main","source":"cam","range":[3,42],"gain_db":-4,"crossfade":4}
+        ]
+    }))?;
+    media.change(&dir, &dir, "show.clive", 0, Change::Apply(edit), false)?;
+    let project = Project::load(&dir, "show.clive")?;
+    let render = |name, span| {
+        dir.create(name, |out| {
+            media.render(&project, &dir, out, Preset::CpuFallback, span)
+        })
+    };
+    let reference = render("all", None)?;
+    render("a", Some([0, 1]))?;
+    render("b", Some([1, 23]))?;
+    render("c", Some([23, 60]))?;
+    let assemble = |parts: &[&str]| {
+        dir.create("joined", |out| {
+            let files = parts.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            media.assemble(&project, &dir, &dir, out, &files)
+        })
+    };
+    for (parts, reason) in [
+        (["a", "c"], "gap"),
+        (["a", "a"], "overlap"),
+        (["a", "b"], "missing frames"),
+        (["all", "c"], "bounded"),
+    ] {
+        let error = assemble(&parts).unwrap_err().to_string();
+        assert!(error.contains(reason), "{error}");
+        assert!(!temp.0.join("joined").exists());
+    }
+    let report = assemble(&["a", "b", "c"])?;
+    assert_eq!(report["frames"], 60);
+    assert_eq!(report["samples"], 96096);
+    assert_eq!(report["max_true_peak_db"], -1.);
+    for key in ["sample_peak_db", "true_peak_db"] {
+        assert!(report[key].is_number());
+        assert_eq!(report[key], reference[key]);
+    }
+    let packets = |name| -> Result<Vec<Value>> {
+        let data = run(media.tool("ffprobe").stdin(dir.read(name)?).args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "packet=pts,flags,data_hash",
+            "-show_data_hash",
+            "sha256",
+            "-of",
+            "json",
+            "fd:",
+        ]))?;
+        Ok(serde_json::from_slice::<Value>(&data)?["packets"]
+            .as_array()
+            .unwrap()
+            .clone())
+    };
+    let joined = packets("joined")?;
+    let continuous = packets("all")?;
+    let mut originals = packets("a")?;
+    originals.extend(packets("b")?);
+    originals.extend(packets("c")?);
+    assert_eq!(joined.len(), 60);
+    for (i, packet) in joined.iter().enumerate() {
+        assert_eq!(packet["pts"], continuous[i]["pts"]);
+        assert!(packet["data_hash"].is_string());
+        assert_eq!(packet["data_hash"], originals[i]["data_hash"]);
+        if [0, 1, 23].contains(&i) {
+            assert!(packet["flags"].as_str().unwrap().starts_with('K'));
+        }
+    }
+    let audio = |name| {
+        run(media
+            .decode(dir.read(name)?, 0)
+            .args(["-vn", "-f", "f32le", "pipe:1"]))
+    };
+    assert!(audio("all")? == audio("joined")?);
+    let reference = media.strip(dir.read("all")?)?;
+    let result = media.strip(dir.read("joined")?)?;
+    assert_eq!(reference.len(), result.len());
+    const STRIP: usize = 640 * 4 * 3 / 2;
+    for (a, b) in reference
+        .as_chunks::<STRIP>()
+        .0
+        .iter()
+        .zip(result.as_chunks::<STRIP>().0)
+    {
+        let error: usize = a
+            .iter()
+            .zip(b)
+            .map(|(&x, &y)| usize::from(x.abs_diff(y)))
+            .sum();
+        assert!(error < a.len(), "mean strip error exceeds one level");
+    }
+    Ok(())
+}
