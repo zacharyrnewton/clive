@@ -1,3 +1,5 @@
+pub(crate) mod scan;
+
 use crate::{Directory, Media, Project, Result, run};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs::File};

@@ -24,13 +24,17 @@ pub enum Preset {
     Wav,
 }
 
-struct Decoder {
+pub(crate) struct Decoder {
     child: Child,
     errors: Option<std::thread::JoinHandle<String>>,
 }
 
 impl Decoder {
     fn start(command: &mut Command) -> Result<Self> {
+        Self::with_log(command, 8192)
+    }
+
+    pub(crate) fn with_log(command: &mut Command, limit: u64) -> Result<Self> {
         let mut child = command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -38,7 +42,7 @@ impl Decoder {
         let mut stderr = child.stderr.take().unwrap();
         let errors = std::thread::spawn(move || {
             let mut bytes = Vec::new();
-            let _ = stderr.by_ref().take(8192).read_to_end(&mut bytes);
+            let _ = stderr.by_ref().take(limit).read_to_end(&mut bytes);
             let _ = std::io::copy(&mut stderr, &mut std::io::sink());
             String::from_utf8_lossy(&bytes).into_owned()
         });
@@ -46,6 +50,28 @@ impl Decoder {
             child,
             errors: Some(errors),
         })
+    }
+
+    pub(crate) fn output(&mut self) -> &mut impl Read {
+        self.child.stdout.as_mut().unwrap()
+    }
+
+    pub(crate) fn finish(mut self) -> Result<String> {
+        let status = self.child.wait()?;
+        let log = self
+            .errors
+            .take()
+            .unwrap()
+            .join()
+            .map_err(|_| "decoder log failed")?;
+        if !status.success() {
+            return Err(format!(
+                "decode failed ({status}): {}",
+                log.chars().take(8192).collect::<String>()
+            )
+            .into());
+        }
+        Ok(log)
     }
 
     fn read(&mut self, data: &mut [u8]) -> Result<()> {

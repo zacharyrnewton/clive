@@ -1246,3 +1246,186 @@ fn av1_picture_and_big_endian_aiff_audio() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "requires scripts/build-media"]
+fn scan_samples_real_timestamps_and_places_sheet_tiles_in_order() -> Result<()> {
+    let media = Media::bundled()?;
+    let temp = Scratch::new();
+    let dir = Directory::open(&temp.0)?;
+    dir.create("pixels.y4m", |mut f| {
+        writeln!(f, "YUV4MPEG2 W64 H36 F10:1 Ip A1:1 C420")?;
+        for y in [16, 16, 235, 235, 16, 235, 16] {
+            writeln!(f, "FRAME")?;
+            f.write_all(&[y; 64 * 36])?;
+            f.write_all(&[128; 64 * 18])?;
+        }
+        Ok(())
+    })?;
+    dir.create("vfr.webm", |out| {
+        let status = media
+            .decode(dir.read("pixels.y4m")?, 0)
+            .args([
+                "-vf",
+                "setpts='if(gte(N,2),N+5,N)'",
+                "-fps_mode",
+                "passthrough",
+                "-c:v",
+                "libvpx-vp9",
+                "-lossless",
+                "1",
+                "-f",
+                "webm",
+                "fd:",
+            ])
+            .stdout(out)
+            .status()?;
+        assert!(status.success());
+        Ok(())
+    })?;
+    let range = Scan {
+        start_ms: 100,
+        end_ms: 1100,
+        step_ms: 100,
+    };
+    let video = |range| {
+        media.scan(
+            dir.read("vfr.webm")?,
+            Track::Video,
+            range,
+            Some([0, 64]),
+            None,
+        )
+    };
+    let scan = video(range)?;
+    assert_eq!(scan["count"], 5);
+    assert_eq!(scan["rows"][0], json!({"pts_us":100000,"change":null}));
+    assert_eq!(scan["rows"][1]["pts_us"], 700000);
+    assert!(scan["rows"][1]["change"].as_f64().unwrap() > 250.);
+    assert_eq!(scan["rows"][2]["change"], 0.);
+    assert_eq!(scan["summary"]["last_us"], 1000000);
+    assert_eq!(
+        video(Scan {
+            step_ms: 0,
+            ..range
+        })?["rows"],
+        scan["rows"]
+    );
+    assert_eq!(
+        video(Scan {
+            step_ms: 500,
+            ..range
+        })?["rows"][1]["pts_us"],
+        700000
+    );
+    let sheet = dir.create("tiles.png", |out| {
+        media.sheet(dir.read("vfr.webm")?, range, out)
+    })?;
+    assert_eq!(sheet["frames"], scan["rows"]);
+    let rgb = run(media
+        .decode(dir.read("tiles.png")?, 0)
+        .args(["-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"]))?;
+    assert_eq!(rgb.len(), 640 * 180 * 3);
+    for (i, light) in [false, true, true, false, true, false, false, false]
+        .into_iter()
+        .enumerate()
+    {
+        let center = (i / 4 * 90 + 45) * 640 + i % 4 * 160 + 80;
+        assert_eq!(rgb[center * 3] > 128, light);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires scripts/build-media"]
+fn scan_bounds_audio_pages_and_invalidates_cached_measurements() -> Result<()> {
+    let media = Media::bundled()?;
+    let temp = Scratch::new();
+    let dir = Directory::open(&temp.0)?;
+    dir.create("source.wav", |out| {
+        let status = media
+            .tool("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=f=1000:r=48000:d=9",
+                "-af",
+                "aeval='if(between(n,48000,71999),0,0.5)'",
+                "-c:a",
+                "pcm_s24le",
+                "-f",
+                "wav",
+                "fd:",
+            ])
+            .stdout(out)
+            .status()?;
+        assert!(status.success());
+        Ok(())
+    })?;
+    let range = Scan {
+        start_ms: 750,
+        end_ms: 1760,
+        step_ms: 250,
+    };
+    let audio = |range, page| {
+        media.scan(
+            dir.read("source.wav")?,
+            Track::Audio { silence_db: -40 },
+            range,
+            page,
+            Some(&dir),
+        )
+    };
+    let summary = audio(range, None)?;
+    assert_eq!(summary["cache"]["hit"], false);
+    assert_eq!(summary["summary"]["samples"], 48480);
+    assert_eq!(summary["summary"]["silent_samples"], 24000);
+    assert!(summary.get("rows").is_none());
+    let first = audio(range, Some([0, 3]))?;
+    assert_eq!(first["cache"]["hit"], true);
+    assert_eq!(first["next"], 3);
+    assert_eq!(first["rows"][0]["rms_db"], -6.);
+    assert_eq!(first["rows"][0]["peak_db"], -6.);
+    assert_eq!(first["rows"][1]["start_sample"], 48000);
+    assert_eq!(first["rows"][1]["silent"], true);
+    let last = audio(range, Some([3, 3]))?;
+    assert_eq!(last["next"], Value::Null);
+    assert_eq!(last["rows"][1]["samples"], 480);
+    let dense = Scan {
+        start_ms: 0,
+        end_ms: 8192,
+        step_ms: 1,
+    };
+    let page = audio(dense, Some([0, 64]))?;
+    assert_eq!(page["count"], 8192);
+    assert_eq!(page["cache"]["hit"], false);
+    assert!(serde_json::to_vec(&page)?.len() < 10000);
+    assert!(
+        audio(
+            Scan {
+                end_ms: 8193,
+                ..dense
+            },
+            None
+        )
+        .is_err()
+    );
+    assert!(audio(range, Some([0, 65])).is_err());
+    let name = summary["cache"]["file"].as_str().unwrap();
+    fs::write(temp.0.join(name), b"corrupt")?;
+    assert!(audio(range, None).is_err());
+    fs::remove_file(temp.0.join(name))?;
+    symlink("source.wav", temp.0.join(name))?;
+    assert!(audio(range, None).is_err());
+    let path = temp.0.join("source.wav");
+    let mut file = fs::OpenOptions::new().write(true).open(path)?;
+    file.seek(std::io::SeekFrom::End(-9 * 48000 * 3))?;
+    file.write_all(&vec![0; 9 * 48000 * 3])?;
+    let updated = audio(range, None)?;
+    assert_eq!(updated["cache"]["hit"], false);
+    assert_eq!(updated["summary"]["silent_samples"], 48480);
+    Ok(())
+}

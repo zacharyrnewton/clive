@@ -5,6 +5,7 @@ mod render;
 mod speech;
 mod workspace;
 
+pub use analysis::scan::{Scan, Track};
 pub use assembly::{Clip, Cutaway, Sound};
 pub use project::{
     AudioTimeline, Batch, Change, Edit, GainPoint, MasterLimiter, Project, RevisionConflict, Shot,
@@ -246,7 +247,7 @@ impl Media {
             ("-bsfs", "vp9_superframe"),
             (
                 "-filters",
-                "scale pad format fps trim setpts atrim asetpts aresample aformat highpass volume acompressor alimiter amix asplit afade aeval adelay apad concat fade astats ebur128 blackdetect freezedetect",
+                "select settb scale pad format fps trim setpts atrim asetpts aresample aformat highpass volume acompressor alimiter amix asplit afade aeval adelay apad concat fade astats ebur128 blackdetect freezedetect",
             ),
         ] {
             let listing =
