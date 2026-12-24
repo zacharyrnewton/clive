@@ -363,8 +363,8 @@ Named clips and connections read originals directly, ignoring shared
 offsets, padding and microphone processing. Their audio is downmixed to
 mono. Clive applies master gain, limiting and outer fades to the assembled
 mix. Preview and render ranges use this final output clock. An assembly
-supports up to 24 hours and needs at least one audio layer unless it
-consists solely of card clips without B-roll. Each connected
+supports up to 24 hours and needs at least one audio layer unless all
+clips and B-roll are cards. Each connected
 sound can have up to 512 gain points of its own, separate from the 512
 shared across the microphones.
 

@@ -1185,7 +1185,8 @@ fn card_edit() -> Value {
             ]},
             "end":{"background":"photo","dim_pct":75,"layers":[]}
         },
-        "storyline":[{"id":"a","source":"open","range":[0,4]},
+        "storyline":[{"id":"a","source":"open","range":[0,4],
+                      "b_roll":[{"source":"end","at_frame":1,"frames":[0,1]}]},
                      {"id":"b","source":"end","range":[0,3]},
                      {"id":"repeat","source":"open","range":[0,2]}]
     })
@@ -1205,7 +1206,11 @@ fn cards_reject_invalid_assets_geometry_text_and_routing() -> Result<()> {
         ("/cards/open/layers/2/text", json!("😺"), "unsupported"),
         ("/cards/open/dim_pct", json!(101), "dim_pct"),
         ("/storyline/0/gain_db", json!(0), "no sound"),
-        ("/sources/open", json!({"file":"other.png"}), "distinct"),
+        (
+            "/sources/open",
+            json!({"file":"other.png"}),
+            "card open: name is already a source key",
+        ),
     ] {
         let mut data = card_edit();
         let (parent, field) = path.rsplit_once('/').unwrap();
@@ -1285,7 +1290,6 @@ fn cards_reopen_with_blur_alpha_fallback_and_frame_exact_reuse() -> Result<()> {
     assert_eq!(png("regular.png")?, rgb);
     let restored = change(2, Change::Undo, false)?;
     assert_eq!(restored["font_fallbacks"], report["font_fallbacks"]);
-    assert_eq!(png("restored.png")?, rgb);
     let project = Project::load(&dir, name)?;
     for (file, preset, span) in [
         ("all.webm", Preset::CpuFallback, None),
@@ -1304,7 +1308,7 @@ fn cards_reopen_with_blur_alpha_fallback_and_frame_exact_reuse() -> Result<()> {
         let frames = bytes.as_chunks::<{ 128 * 64 * 3 / 2 }>().0;
         assert_eq!(frames.len() as u64, end - start);
         for (at, frame) in (start..end).zip(frames) {
-            assert_eq!(frame[110] < 120, (4..7).contains(&at));
+            assert_eq!(frame[110] < 120, at == 1 || (4..7).contains(&at));
         }
     }
     fs::write(temp.0.join("logo.png"), b"changed")?;

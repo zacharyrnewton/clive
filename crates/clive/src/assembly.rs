@@ -287,10 +287,16 @@ impl Edit {
                 clip.source
                     .as_ref()
                     .is_some_and(|key| self.cards.contains_key(key))
-                    && clip.b_roll.is_empty()
+                    && clip
+                        .b_roll
+                        .iter()
+                        .all(|b| self.cards.contains_key(&b.source))
             });
-        if (plan.audio.is_empty() && !cards_only) || self.fade_ms > plan.samples / 96 {
-            return Err("storyline requires audio and non-overlapping master fades".into());
+        if plan.audio.is_empty() && !cards_only {
+            return Err("add audio unless all clips and B-roll are cards".into());
+        }
+        if self.fade_ms > plan.samples / 96 {
+            return Err("master fades overlap on the storyline".into());
         }
         plan.audio.sort_by_key(|l| l.at);
         if plan.audio.iter().any(|l| l.at + l.length > plan.samples) {

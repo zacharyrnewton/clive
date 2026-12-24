@@ -157,7 +157,7 @@ impl Media {
         };
         let premultiply = "format=gbrap16le,premultiply=inplace=1";
         let mut filters = format!(
-            "crop='max(1,min(iw,ih*{w}/{h}))':'max(1,min(ih,iw*{h}/{w}))':exact=1,{premultiply},scale={w}:{h}"
+            "{premultiply},crop='max(1,min(iw,ih*{w}/{h}))':'max(1,min(ih,iw*{h}/{w}))',scale={w}:{h}"
         );
         if card.blur > 0 {
             filters.push_str(&format!(",format=gbrp,gblur=sigma={}:steps=3", card.blur));
@@ -255,7 +255,7 @@ impl Media {
     }
 
     pub(crate) fn card_frame(&self, inputs: &Originals, card: &Card) -> Result<Vec<u8>> {
-        self.encode_card(
+        let pixels = self.encode_card(
             inputs,
             card,
             &[
@@ -264,7 +264,12 @@ impl Media {
                 "-f",
                 "rawvideo",
             ],
-        )
+        )?;
+        let [w, h] = inputs.edit().size;
+        if pixels.len() != (w * h * 3 / 2) as usize {
+            return Err("unexpected card frame length".into());
+        }
+        Ok(pixels)
     }
 
     /// Export a named project card at canvas resolution without timeline effects.

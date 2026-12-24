@@ -351,8 +351,14 @@ impl Edit {
             return Err("fades overlap after cuts".into());
         }
         for (id, card) in &self.cards {
-            if self.audio.is_some() || id.trim().is_empty() || self.sources.contains_key(id) {
-                return Err("use distinct card names in a picture edit".into());
+            if self.audio.is_some() {
+                return Err("cards require a picture edit".into());
+            }
+            if id.trim().is_empty() {
+                return Err("use a nonempty card name".into());
+            }
+            if self.sources.contains_key(id) {
+                return Err(format!("card {id}: name is already a source key").into());
             }
             card.validate(self).map_err(|e| format!("card {id}: {e}"))?;
         }
