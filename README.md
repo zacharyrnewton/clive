@@ -322,13 +322,13 @@ clive-studio media work sync show.clive program.webm
 
 ### Finish a long render in ranges
 
-Rebuild the media bundle and CLI together for range assembly. Read `frames`
-and `revision` with `show`. For a 300-frame project, render two adjoining
-parts in the work directory and pass their names in timeline order.
+Rebuild the media bundle and CLI together before rendering. Read `frames`
+and `revision` with `show`. The cut above has 318 output frames. Render
+adjoining parts in the work directory and pass them in timeline order.
 
 ```sh
 clive-studio media work render show.clive cpu-fallback part-1.webm 0 137
-clive-studio media work render show.clive cpu-fallback part-2.webm 137 300
+clive-studio media work render show.clive cpu-fallback part-2.webm 137 318
 clive-studio media work assemble show.clive final.webm part-1.webm part-2.webm
 clive-studio work work check final.webm
 clive-studio media work sync show.clive final.webm
@@ -341,6 +341,7 @@ clive-studio media work sync show.clive final.webm
   records the bounds and a digest of the revision, edit and original
   fingerprints in the WebM. Previews, older untagged exports, gaps,
   overlaps and incompatible pictures fail. Keep the parts unmodified.
+  Clive opens one file per part to verify coverage before starting the mix.
 - Clive copies the VP9 frames from each keyframe start onto one continuous
   frame clock. It ignores the parts’ audio and renders one full Opus mix
   from the original audio sources. Keep those available. The report gives

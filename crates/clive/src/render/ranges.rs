@@ -1,8 +1,8 @@
-use super::{Decoder, Directory, Edit, Media, Project, Result};
+use super::{Decoder, Directory, Edit, Media, Project, Range, Result};
 use crate::project::round;
 use std::{
     fs::File,
-    io::{self, BufReader, Read, Seek, Write},
+    io::{self, BufReader, Read, Write},
 };
 
 impl Media {
@@ -14,8 +14,7 @@ impl Media {
         next: u64,
         frames: u64,
     ) -> Result<u64> {
-        let meta = self.probe(file.try_clone()?)?;
-        file.rewind()?;
+        let meta = self.probe_and_rewind(file)?;
         let tag = meta["format"]["tags"]["CLIVE_RANGE"]
             .as_str()
             .ok_or("expected a bounded Clive cpu-fallback render")?;
@@ -53,45 +52,61 @@ impl Media {
         Ok(end)
     }
 
-    pub(super) fn copy_ranges(
+    pub(super) fn open_ranges(
         &self,
         project: &Project,
         work: &Directory,
         parts: &[String],
         frames: u64,
+    ) -> Result<Vec<(File, Range)>> {
+        let id = project.render_id()?;
+        let mut first = 0;
+        let mut ranges = Vec::with_capacity(parts.len());
+        for name in parts {
+            let mut file = work.read(name).map_err(|e| format!("{name}: {e}"))?;
+            let end = self
+                .range_end(&mut file, project.edit(), &id, first, frames)
+                .map_err(|e| format!("{name}: {e}"))?;
+            ranges.push((file, Range { first, end }));
+            first = end;
+        }
+        if first != frames {
+            return Err(format!("missing frames {first}..{frames}").into());
+        }
+        Ok(ranges)
+    }
+
+    pub(super) fn copy_ranges(
+        &self,
+        ranges: Vec<(File, Range)>,
+        rate: [u64; 2],
+        frames: u64,
         mut pipe: impl Write,
     ) -> Result<()> {
-        let id = project.render_id()?;
-        let edit = project.edit();
-        let mut next = 0;
-        for name in parts {
-            let mut copy = || -> Result<u64> {
-                let mut file = work.read(name)?;
-                let end = self.range_end(&mut file, edit, &id, next, frames)?;
-                let mut source = Decoder::start(self.decode(file, 0).args([
-                    "-copyts",
-                    "-copytb",
-                    "1",
-                    "-copyinkf",
-                    "-map",
-                    "0:v:0",
-                    "-c:v",
-                    "copy",
-                    "-f",
-                    "ivf",
-                    "pipe:1",
-                ]))?;
-                let mut reader = BufReader::new(source.child.stdout.take().unwrap());
-                copy_packets(&mut reader, &mut pipe, edit.rate, frames, next, end)?;
-                if !source.child.wait()?.success() {
-                    return Err("could not extract VP9 packets".into());
-                }
-                Ok(end)
-            };
-            next = copy().map_err(|e| format!("{name}: {e}"))?;
-        }
-        if next != frames {
-            return Err(format!("missing frames {next}..{frames}").into());
+        for (file, range) in ranges {
+            let mut source = Decoder::start(self.decode(file, 0).args([
+                "-copyts",
+                "-copytb",
+                "1",
+                "-copyinkf",
+                "-map",
+                "0:v:0",
+                "-c:v",
+                "copy",
+                "-f",
+                "ivf",
+                "pipe:1",
+            ]))?;
+            let mut reader = BufReader::new(source.child.stdout.take().unwrap());
+            copy_packets(&mut reader, &mut pipe, rate, frames, range)?;
+            if !source.child.wait()?.success() {
+                return Err(format!(
+                    "could not extract VP9 at frame {}: {}",
+                    range.first,
+                    source.diagnostics().trim()
+                )
+                .into());
+            }
         }
         Ok(())
     }
@@ -102,8 +117,7 @@ fn copy_packets(
     output: &mut impl Write,
     [n, d]: [u64; 2],
     frames: u64,
-    first: u64,
-    end: u64,
+    Range { first, end }: Range,
 ) -> Result<()> {
     let mut header = [0; 32];
     input.read_exact(&mut header)?;

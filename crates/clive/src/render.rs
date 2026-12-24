@@ -102,7 +102,7 @@ impl Decoder {
         }
         let status = decoder.child.wait()?;
         if !status.success() {
-            let log = decoder.errors.take().unwrap().join().unwrap_or_default();
+            let log = decoder.diagnostics();
             return Err(format!("decode failed ({status}): {}", log.trim()).into());
         }
         Ok(())
@@ -121,20 +121,23 @@ impl Decoder {
         }
         let status = self.child.wait()?;
         if !status.success() {
-            let errors = self.errors.take().unwrap().join().unwrap_or_default();
+            let errors = self.diagnostics();
             return Err(format!("video decode failed ({status}): {}", errors.trim()).into());
         }
         Ok(false)
     }
 
+    fn diagnostics(&mut self) -> String {
+        self.errors
+            .take()
+            .and_then(|t| t.join().ok())
+            .unwrap_or_default()
+    }
+
     fn read(&mut self, data: &mut [u8]) -> Result<()> {
         if let Err(error) = self.child.stdout.as_mut().unwrap().read_exact(data) {
             let _ = self.child.kill();
-            let message = self
-                .errors
-                .take()
-                .and_then(|t| t.join().ok())
-                .unwrap_or_default();
+            let message = self.diagnostics();
             let detail = if message.is_empty() {
                 error.to_string()
             } else {
@@ -700,7 +703,8 @@ impl Media {
         filters.push_str(";[0:v]format=yuv420p");
         if fade > 0 {
             let start = (total - fade) as f64 / 48000.;
-            filters.push_str(&format!(",setpts=PTS+{},fade=in:st=0:d={}ms,fade=out:st={start:.6}:d={}ms,setpts=PTS-STARTPTS",range.first,edit.fade_ms,edit.fade_ms));
+            let duration = edit.fade_ms.max((1000 * d).div_ceil(n));
+            filters.push_str(&format!(",setpts=PTS+{},fade=in:st=0:d={duration}ms,fade=out:st={start:.6}:d={duration}ms,setpts=PTS-STARTPTS",range.first));
         }
         if matches!(preset, Preset::Preview) && w > 640 {
             filters.push_str(",scale=640:-2");
@@ -717,6 +721,8 @@ impl Media {
             "-1",
             "-map_chapters",
             "-1",
+            "-r",
+            &format!("{n}/{d}"),
             "-c:v",
             "libvpx-vp9",
             "-deadline",
@@ -956,6 +962,10 @@ impl Media {
         if first >= end || end > total {
             return Err("invalid output range".into());
         }
+        let ranges = match export {
+            Export::Render(..) => Vec::new(),
+            Export::Assemble(work, parts) => self.open_ranges(project, work, parts, frames)?,
+        };
         let clock = |n| if wav { n } else { edit.samples(n) };
         let inputs = project.originals(src, preview);
         let range = Range { first, end };
@@ -1030,9 +1040,7 @@ impl Media {
             });
             let sent = video.map_or(Ok(()), |pipe| match export {
                 Export::Render(..) => self.pictures(inputs, views, pipe),
-                Export::Assemble(work, parts) => {
-                    self.copy_ranges(project, work, parts, frames, pipe)
-                }
+                Export::Assemble(..) => self.copy_ranges(ranges, edit.rate, frames, pipe),
             });
             if sent.is_err() {
                 stop();

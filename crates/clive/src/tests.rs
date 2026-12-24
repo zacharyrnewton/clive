@@ -1589,7 +1589,7 @@ fn range_assembly_copies_packets_and_matches_continuous_picture_and_audio() -> R
     let dir = Directory::open(&temp.0)?;
     dir.create("cam.webm", |out| media.fixture(out, 50, 440, "bt709", 1))?;
     let edit = serde_json::from_value(json!({
-        "size":[640,360],"rate":[30000,1001],"fade_ms":100,
+        "size":[640,360],"rate":[30000,1001],"fade_ms":10,
         "master_limiter":{"ceiling_db":-6},"max_true_peak_db":-1,
         "sources":{"cam":{"file":"cam.webm"}},
         "storyline":[
