@@ -222,7 +222,8 @@ clive-studio work work check final.wav
   fails with the measured peak and limit and leaves no output. Use `show`
   and reapply the complete edit at its current revision with a lower
   `ceiling_db` or `master_db`, then render again. Omit the limit to measure
-  without rejecting overshoots. Always verify the full deliverable.
+  without rejecting overshoots. A cut through a waveform can introduce a
+  peak at the edge of a preview. Always verify the full deliverable.
 
 ## Make a multicamera cut
 

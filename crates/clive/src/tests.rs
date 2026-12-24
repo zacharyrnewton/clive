@@ -927,10 +927,6 @@ fn master_ceiling_controls_intersample_overshoot_without_lifting_quiet_dialogue(
     let safe = render("safe.wav", None)?;
     assert!((safe["sample_peak_db"].as_f64().unwrap() + 6.).abs() < 0.001);
     assert!(safe["true_peak_db"].as_f64().unwrap() < -1.);
-    assert_eq!(
-        safe["true_peak_db"],
-        media.check(dir.read("safe.wav")?)?["true_peak_db"]
-    );
     let quiet = Some([0, 38000]);
     let low = render("low.wav", quiet)?;
     assert!((-35.0..-25.0).contains(&low["true_peak_db"].as_f64().unwrap()));
@@ -941,11 +937,12 @@ fn master_ceiling_controls_intersample_overshoot_without_lifting_quiet_dialogue(
     assert_eq!(render("off.wav", None)?["sample_peak_db"], 0.);
     render("bypass.wav", quiet)?;
     assert!(fs::read(temp.0.join("low.wav"))? == fs::read(temp.0.join("bypass.wav"))?);
-    let tail = render("last.wav", Some([95999, 96000]))?;
-    assert_eq!(tail["samples"], 1);
+    let tail = render("last.wav", Some([95998, 96000]))?;
+    assert_eq!(tail["sample_peak_db"], 0.);
+    assert!(tail["true_peak_db"].as_f64().unwrap() > 1.);
     assert_eq!(
         media.check(dir.read("last.wav")?)?["true_peak_db"],
-        tail["sample_peak_db"]
+        tail["true_peak_db"]
     );
     Ok(())
 }

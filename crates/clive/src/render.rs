@@ -771,8 +771,10 @@ impl Media {
     /// Render a complete project or a half-open range on the assembled output.
     /// WAV ranges use 48 kHz samples. Both WebM presets use picture frames.
     /// Check original files and peak concurrent audio inputs for the requested range,
-    /// including limiter preroll and lookahead. Report distinct source keys and peak
-    /// picture and audio inputs. Supply a fresh, seekable file from [Directory::create].
+    /// including preroll and lookahead when limiting is enabled. Report distinct
+    /// source keys, peak picture and audio inputs, and decoded sound peaks.
+    /// Exceeding `max_true_peak_db` fails the render before publication.
+    /// Supply a fresh, seekable file from [Directory::create].
     pub fn render(
         &self,
         project: &Project,
@@ -911,7 +913,7 @@ impl Media {
             && audio.true_peak_db > max
         {
             return Err(format!(
-                "decoded true peak {} dBTP exceeds {max} dBTP. Lower the master limiter ceiling or master_db",
+                "decoded true peak {} dBTP exceeds {max} dBTP. Lower master_db or set master_limiter to a lower ceiling_db",
                 audio.true_peak_db
             ).into());
         }
