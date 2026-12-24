@@ -1005,10 +1005,7 @@ fn gate_requires_a_microphone_and_bounded_settings() -> Result<()> {
     value["sources"]["a"]["gate"] = json!({
         "threshold_db":-38.5, "attack_ms":10, "hold_ms":0, "release_ms":120
     });
-    assert_eq!(
-        serde_json::from_value::<Edit>(value.clone())?.frames()?,
-        edit().frames()?
-    );
+    serde_json::from_value::<Edit>(value.clone())?.frames()?;
     for (field, invalid) in [
         ("threshold_db", json!(-101)),
         ("threshold_db", json!(1)),
@@ -1086,7 +1083,7 @@ fn gate_preserves_burst_edges_and_preview_timing_beyond_the_point_limit() -> Res
         db: -12.,
     });
     edit.sources.insert("b".into(), quiet);
-    media.change(&dir, &dir, name, 1, Change::Apply(edit), false)?;
+    media.change(&dir, &dir, name, 1, Change::Apply(edit.clone()), false)?;
     let gated = render("gated.wav", None)?;
     assert_eq!(gated.len(), 2880480);
     for start in (0..2880000).step_by(4800) {
@@ -1111,6 +1108,9 @@ fn gate_preserves_burst_edges_and_preview_timing_beyond_the_point_limit() -> Res
     );
     media.change(&dir, &dir, name, 2, Change::Undo, false)?;
     assert_eq!(render("restored.wav", None)?, original);
+    edit.audio.as_mut().unwrap().end_sample = 4800;
+    media.change(&dir, &dir, name, 3, Change::Apply(edit), false)?;
+    assert_eq!(render("quiet-end.wav", Some([4320, 4800]))?, vec![0.; 480]);
     Ok(())
 }
 

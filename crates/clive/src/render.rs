@@ -327,7 +327,7 @@ fn audio_inputs<'a>(
     microphones: &[&'a str],
     range: Range,
     open_ranges: usize,
-) -> Result<(usize, BTreeSet<&'a str>)> {
+) -> Result<(usize, BTreeSet<&'a str>, bool)> {
     let mut required = BTreeSet::new();
     let mut program = plan.is_none();
     let mut peak = if program { microphones.len() } else { 0 };
@@ -374,7 +374,7 @@ fn audio_inputs<'a>(
     if program {
         required.extend(microphones);
     }
-    Ok((peak, required))
+    Ok((peak, required, program))
 }
 
 pub(crate) fn camera_seek(first: u64, [n, d]: [u64; 2]) -> (u64, u64) {
@@ -409,7 +409,7 @@ fn envelope(points: &[GainPoint], start: u64) -> String {
     }
 }
 
-fn gate_filter(gate: &Gate, index: usize) -> String {
+fn gate_filter(gate: &Gate, index: usize, samples: u64) -> String {
     let threshold = 10f64.powf(gate.threshold_db / 20.);
     let attack = gate.attack_ms * 48;
     let release = gate.release_ms * 48;
@@ -420,7 +420,7 @@ fn gate_filter(gate: &Gate, index: usize) -> String {
     let step = format!("if(lt(n,ld(0)),{release},-{attack})");
     let gain = format!("st(1,clip(ld(1)+{step},0,{unity}))/{unity}");
     format!(
-        ",asplit[dry{index}][key{index}];\
+        ",atrim=end_sample={samples},asplit[dry{index}][key{index}];\
          [key{index}]apad=pad_len={lookahead},aeval='{update_deadline};{gain}':c=same,\
          atrim=start_sample={lookahead},asetpts=PTS-STARTPTS[env{index}];\
          [dry{index}][env{index}]amultiply"
@@ -572,7 +572,7 @@ impl Media {
                 filters.push_str(&format!(",aeval='val(0)*pow(10,({db})/20)':c=same"));
             }
             if let Some(gate) = &s.gate {
-                filters.push_str(&gate_filter(gate, index));
+                filters.push_str(&gate_filter(gate, index, edit.uncut_samples()));
             }
             filters.push_str(&format!(
                 ",acompressor=threshold=0.12:ratio=2.5:attack=8:release=180:makeup=1.4[a{index}];"
@@ -973,7 +973,6 @@ impl Media {
     ) -> Result<Value> {
         let timer = Instant::now();
         let edit = project.edit();
-        self.check_bundle(edit.sources.values().any(|s| s.gate.is_some()))?;
         let wav = matches!(export, Export::Render(Preset::Wav, _));
         let preview = matches!(export, Export::Render(Preset::Preview, _));
         let (span, part_count) = match export {
@@ -1009,8 +1008,9 @@ impl Media {
                 end: (clock(end) + LIMITER_LOOKAHEAD).min(samples),
             }
         };
-        let (peak_audio, mut required) =
+        let (peak_audio, mut required, uses_program) =
             audio_inputs(plan.as_ref(), &inputs.microphones, mix, part_count)?;
+        self.check_bundle(uses_program && edit.sources.values().any(|s| s.gate.is_some()))?;
         let ranges = match export {
             Export::Render(..) => Vec::new(),
             Export::Assemble(work, parts) => self.open_ranges(project, work, parts, frames)?,

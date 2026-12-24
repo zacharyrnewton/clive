@@ -263,6 +263,8 @@ up over `attack_ms` (1–1000), looking ahead so the first peak at or above
 threshold passes at full gain without shifting the audio. It holds full
 gain for `hold_ms` (0–10000) after the last such peak and ramps back to
 silence over `release_ms` (1–10000). Times are whole milliseconds.
+The gate follows the uncut program clock, so peaks inside an omission can
+still open the mic before the join or keep it open afterward.
 
 Preview a quiet phrase and a pause with `render`. If the mic cuts out
 between words, increase the hold or lower the threshold. Read the complete

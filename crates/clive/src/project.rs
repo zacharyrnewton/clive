@@ -26,13 +26,17 @@ pub struct GainPoint {
     pub db: f64,
 }
 
-/// Peak gate after microphone gain. Attack opens ahead of the threshold crossing.
+/// Peak gate after microphone gain and before compression, on the uncut program clock.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Gate {
+    /// Absolute sample peak in dBFS that triggers the gate.
     pub threshold_db: f64,
+    /// Lookahead ramp ending at full gain on the threshold crossing.
     pub attack_ms: u64,
+    /// Time at full gain after the last qualifying peak.
     pub hold_ms: u64,
+    /// Time to ramp from full gain to silence.
     pub release_ms: u64,
 }
 
@@ -69,6 +73,7 @@ pub struct Source {
     /// Interpolate additional gain in dB between points and hold each outer value.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gain_points: Vec<GainPoint>,
+    /// Optional idle muting for a program microphone with `gain_db`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate: Option<Gate>,
     #[serde(default)]
