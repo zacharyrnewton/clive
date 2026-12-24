@@ -586,7 +586,7 @@ impl Media {
             let clock = inputs.audio_clocks[id];
             let seek = clock.configure(cmd, if edit.audio.is_none() { start / 48 } else { 0 });
             cmd.args(["-fd", &fd.to_string(), "-i", "fd:"]);
-            let mono = AudioClock::mono_filter(48_000, start - seek * 48);
+            let mono = AudioClock::mono_filter(48_000, start - seek * 48, index);
             filters.push_str(&format!("[{index}:a:0]{mono}"));
             if s.pad_silence {
                 filters.push_str(&format!(",apad=whole_len={}", edit.uncut_samples()));
@@ -812,7 +812,7 @@ impl Media {
                 "-i",
                 "fd:",
             ]);
-            format!("[0:a:0]{}", AudioClock::mono_filter(48_000, 0))
+            format!("[0:a:0]{}", AudioClock::mono_filter(48_000, 0, 0))
         } else {
             let mut chain = Self::dialogue(&mut cmd, inputs, 0)?;
             splice(inputs.edit(), &mut chain);

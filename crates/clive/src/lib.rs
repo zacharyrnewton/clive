@@ -101,13 +101,18 @@ impl AudioClock {
         seek
     }
 
-    fn mono_filter(hz: usize, trim: i64) -> String {
+    fn mono_filter(hz: usize, trim: i64, input: usize) -> String {
+        let stable_intervals = "st(2,if(lte(abs(PTS-N-ld(0)),SR/1000),ld(1)+1,0))";
+        let accept_offset = "eq(N,0)+gte(max(ld(1),ld(2)),2)+gte(abs(ld(0)-ld(3)),SR/10)";
+        let smoothed_offset = "ld(3)+(ld(0)-ld(3))*min(1,S/SR)";
         let align = format!("aresample={hz}:async=1:first_pts=0:min_comp=0");
         let mut filter = format!(
-            "asplit[signal][clock];\
-             [signal]{align}:min_hard_comp=0.02:max_soft_comp=0.001,aformat=channel_layouts=mono[smooth];\
-             [clock]{align}:min_hard_comp=0.001,aformat=channel_layouts=mono[coverage];\
-             [smooth][coverage]amix=inputs=2:weights='1 0':normalize=0:duration=longest"
+            "asetpts='{stable_intervals};st(0,PTS-N);\
+             st(3,if({accept_offset},ld(0),{smoothed_offset}));st(1,ld(2));N+round(ld(3))',\
+             asplit[signal{input}][clock{input}];\
+             [signal{input}]{align}:min_hard_comp=0.01:max_soft_comp=0.001,aformat=channel_layouts=mono[smooth{input}];\
+             [clock{input}]{align}:min_hard_comp=0.001,aformat=channel_layouts=mono[coverage{input}];\
+             [coverage{input}][smooth{input}]amix=inputs=2:weights='0 1':normalize=0:duration=first"
         );
         if trim < 0 {
             filter.push_str(&format!(",adelay={}S", -trim));
@@ -410,7 +415,7 @@ impl Media {
             "-map",
             "0:a:0",
             "-af",
-            &AudioClock::mono_filter(hz, trim),
+            &AudioClock::mono_filter(hz, trim, 0),
             "-f",
             "f32le",
         ]);

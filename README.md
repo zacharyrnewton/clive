@@ -583,12 +583,14 @@ undo stack, use the current revision from `show`, for example
   video begins 7 ms late and its offset is zero, set `start_ms` and the
   first shot to at least 7 ms. When a stream has no duration, as in many
   Matroska files, Clive uses the container duration. A short stream may
-  fail during render. Clive preserves the initial audio delay and follows
-  decoded timestamps. It adjusts the sample rate by up to 0.1% for small
-  timing errors. If this leaves the audio short, Clive fills the tail
-  with silence up to the decoded packet timeline. Gaps or overlaps of
-  about 20 ms or more cause immediate silence insertion or sample removal.
-  Repeated timestamp jumps that large can cause audible dropouts.
+  fail during render. Clive preserves the initial audio delay and smooths
+  rapidly changing packet timestamps. Audio scans measure the original
+  timestamps and can differ from the render on irregular recordings.
+  Clive adjusts the sample rate by up to 0.1% for small timing errors.
+  An isolated 5 ms shift can take several seconds to correct. Gaps or
+  overlaps of about 10 ms or more on the corrected clock cause silence
+  insertion or sample removal. Clive trims or fills the tail with silence
+  to match the end of that clock.
   FFmpeg can remove jumps over 10 seconds in MPEG-TS, MPEG-PS and Ogg
   before Clive sees them. Clive decodes Matroska, WebM and MPEG-PS audio
   from the start to avoid inaccurate seeks. Late excerpts can take longer

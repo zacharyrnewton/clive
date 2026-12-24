@@ -681,7 +681,7 @@ fn numbered_frames_and_sample_markers_keep_their_phase_across_seeks_and_cuts() -
     let project = Project::load(&dir, "edit.clive")?;
     for (name, preset, span) in [
         ("full.webm", Preset::CpuFallback, None),
-        ("slice.webm", Preset::Preview, Some([70, 112])),
+        ("slice.webm", Preset::Preview, Some([70, 120])),
     ] {
         dir.create(name, |out| media.render(&project, &dir, out, preset, span))?;
         let raw = run(media.decode(dir.read(name)?, 0).args([
