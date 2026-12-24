@@ -588,14 +588,14 @@ undo stack, use the current revision from `show`, for example
   fail during render. Clive preserves the initial audio delay and smooths
   rapidly changing packet timestamps. Audio scans measure the original
   timestamps and can differ from the render on irregular recordings.
-  After a steady run, Clive waits for the next packet to confirm a
-  timestamp change under 100 ms. If the current packet lasts at most
-  50 ms and the shift is shorter, Clive waits for two. This can delay
-  correction of a real gap or overlap by one or two packets. At startup
-  and during jitter, Clive averages offsets until five consecutive
-  intervals agree with the sample count to within 1 ms. Clive may
-  correct a gap in stages on a jittery recording. Repeated timestamp
-  errors can still look like a real shift.
+  The first packet sets the initial delay. At startup and during jitter,
+  Clive averages offsets until five consecutive packet intervals agree
+  with the sample count to within 1 ms. After a steady run, Clive waits
+  for two more packets to confirm a shift under 100 ms, or one more if
+  the current packet lasts over 50 ms. This delays correction of real
+  gaps and overlaps by the same amount. Clive may correct a gap in
+  stages on a jittery recording. Repeated timestamp errors can still
+  look like a real shift.
   Clive adjusts the sample rate by up to 0.1% for small errors on the
   smoothed clock. It inserts silence or removes samples for gaps or
   overlaps of about 10 ms or more. A sustained 5 ms shift can take
