@@ -77,9 +77,20 @@ from the actual binaries after licensing review.
 
 ## Optional speech analysis
 
-The operator supplies [whisper.cpp 1.9.6](https://github.com/ggml-org/whisper.cpp/releases/tag/v1.9.6)
-and [Whisper small.en](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-small.en.bin)
-for local English transcription. Both projects use MIT terms. Retain their
-copyright and license text if redistributing. The tested model SHA-256 is
-`c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d`.
-Neither is shipped or fetched by Clive.
+The operator supplies [CPython 3.12](https://www.python.org/downloads/)
+(PSF License), [sherpa-onnx and sherpa-onnx-core 2.0.4](https://pypi.org/project/sherpa-onnx/2.0.4/)
+(Apache-2.0, native CPU inference with ONNX Runtime, MIT) and
+[NumPy 2.2.6](https://pypi.org/project/numpy/2.2.6/) (BSD-3-Clause, PCM
+processing). Clive invokes the interpreter as a separate process. Before
+any redistribution, review platform wheels and bundled native libraries,
+retain copyright and license texts, and include applicable NOTICE files.
+
+[NVIDIA Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)
+provides multilingual speech recognition. The sherpa-onnx project converted
+and quantized the weights for its
+[int8 ONNX archive](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2).
+The weights are [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+Retain attribution, source and license links and identify modifications.
+The tested archive SHA-256 is
+`a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1`.
+Clive neither ships nor fetches these components.
