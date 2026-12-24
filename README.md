@@ -472,7 +472,7 @@ and resulting shot count.
 
 Clive hashes each new file. Edits and previews reuse a SHA-256 fingerprint
 when the device, inode, size, modification time and change time still match.
-Use a local filesystem with reliable timestamps. CPU exports and `sync`
+Use a local filesystem with reliable timestamps. CPU exports, `trace` and `sync`
 read and hash the selected originals again.
 
 Shot IDs belong to a single project. To start an alternative cut with fresh
@@ -617,12 +617,13 @@ the prediction and export. Use an independent reference for that check.
   are leads, especially during fast motion, fades or compression changes.
   Low motion can hide a duplicated frame or a switch between similar views.
 - Clive checks audio timestamps against sample progression before resampling
-  (1.1 ms tolerance) and compares cumulative offsets at gaps within 22 ms
-  of one another to allow for different packet sizes. For audio gaps,
+  (1.1 ms tolerance). It compares cumulative offsets directly with the
+  reference before filtering individual gaps. Allow up to 22 ms for
+  unmatched packet boundaries between codecs. For audio gaps,
   `at_ms` marks the expected playback boundary including prior jumps,
   `pts_ms` the next observed timestamp and `sample_clock_ms` the decoded
   sample position before timestamp compensation. Mono 8 kHz lengths
-  must match within one sample after accounting for up to one AAC frame
+  must match within one sample after accounting for up to one AAC-LC frame (1,024 samples)
   beyond the declared track duration. Clive checks 100 ms blocks every
   20 ms and flags levels below −65 dBFS where the baseline exceeds −45 dBFS and
   the inverse. Planned silence, omissions and fades are in the prediction.
@@ -633,7 +634,8 @@ the prediction and export. Use an independent reference for that check.
   Positive lag means later in the export. Lag or change from
   the first match above 2 ms is flagged, with jumps above 10 ms called
   out separately. Drift needs two matches. This samples mix timing and
-  cannot establish lip sync. Use `check` to assess loudness.
+  cannot establish lip sync. Waveform lag can exclude timestamp gaps
+  below 100 ms. Read `offset_ms` alongside lag and use `check` for loudness.
 - Findings count affected frames or audio windows and include up to five
   examples per kind. Consecutive picture mismatches or silence and sound
   changes share an example with an exclusive `end_ms` (null when the

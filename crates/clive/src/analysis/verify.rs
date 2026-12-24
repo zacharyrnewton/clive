@@ -37,7 +37,13 @@ struct Findings {
 
 impl Findings {
     fn add(&mut self, kind: &'static str, ms: u64, evidence: impl FnOnce() -> Value) {
-        self.span(kind, ms, Some(ms), evidence);
+        let finding = self.kinds.entry(kind).or_default();
+        finding.count += 1;
+        if ms >= self.from_ms && finding.examples.len() < 5 {
+            let mut row = evidence();
+            row["at_ms"] = json!(ms);
+            finding.examples.push(row);
+        }
     }
 
     fn span(
@@ -47,23 +53,19 @@ impl Findings {
         end: Option<u64>,
         evidence: impl FnOnce() -> Value,
     ) {
-        let finding = self.kinds.entry(kind).or_default();
-        finding.count += 1;
-        if ms < self.from_ms {
-            return;
-        }
-        if end != Some(ms)
+        if ms >= self.from_ms
+            && let Some(finding) = self.kinds.get_mut(kind)
             && let Some(row) = finding.examples.last_mut()
             && row["end_ms"].as_u64().is_some_and(|prev| prev >= ms)
         {
+            finding.count += 1;
             row["end_ms"] = json!(end);
-        } else if finding.examples.len() < 5 {
-            let mut row = evidence();
-            row["at_ms"] = json!(ms);
-            if end != Some(ms) {
+        } else {
+            self.add(kind, ms, || {
+                let mut row = evidence();
                 row["end_ms"] = json!(end);
-            }
-            finding.examples.push(row);
+                row
+            });
         }
     }
 }
@@ -94,7 +96,7 @@ struct Recording {
     timestamps: Option<std::io::Lines<BufReader<UnixStream>>>,
     times: Vec<f64>,
     padding: usize,
-    audio_gaps: Vec<(f64, f64)>,
+    audio_clock: Vec<(f64, f64)>,
     skipped_video: bool,
     video: Option<Decoder>,
     wave: Option<Vec<f32>>,
@@ -113,7 +115,7 @@ impl Recording {
                 .iter()
                 .find(|s| s["codec_type"] == kind)
         };
-        let mut audio_gaps = Vec::new();
+        let mut audio_clock = Vec::new();
         let mut padding = 0;
         let wave = if let Some(audio) = stream("audio") {
             let mut cmd = media.decode(file.try_clone()?, 0);
@@ -151,17 +153,13 @@ impl Recording {
                         padding = excess;
                     }
                 }
-                let mut offset = 0.;
                 log.rewind()?;
                 for row in BufReader::new(log).lines() {
                     let row = row?;
                     let (count, pts) = row.split_once(' ').ok_or("missing audio timestamp")?;
                     let at = count.parse::<u64>()? as f64 * 1000. / rate as f64;
                     let error = timestamp(pts)? - at;
-                    if (error - offset).abs() > 1.1 {
-                        audio_gaps.push((at, error));
-                        offset = error;
-                    }
+                    audio_clock.push((at, error));
                 }
             }
             Some(wave)
@@ -198,7 +196,7 @@ impl Recording {
             video: decoder,
             skipped_video: has_video && !video,
             timestamps,
-            audio_gaps,
+            audio_clock,
             padding,
             wave,
             ..Default::default()
@@ -239,7 +237,10 @@ impl Recording {
         let mut last = None;
         let mut max_error = 0_f64;
         let mut prior = 0.;
-        for &(ms, offset) in &self.audio_gaps {
+        for &(ms, offset) in &self.audio_clock {
+            if (offset - prior).abs() <= 1.1 {
+                continue;
+            }
             timing.add(
                 "audio_discontinuity",
                 (ms+prior).round() as u64,
@@ -357,6 +358,47 @@ impl Comparison {
         }
         self.aligned = true;
         Ok(())
+    }
+
+    fn compare_clocks(&mut self, expected: &Recording, actual: &Recording) {
+        let (mut a, mut b) = (
+            expected.audio_clock.as_slice(),
+            actual.audio_clock.as_slice(),
+        );
+        if a.is_empty() || b.is_empty() {
+            return;
+        }
+        let next = |rows: &[(f64, f64)]| rows.first().map_or(f64::INFINITY, |v| v.0);
+        let (mut left, mut right) = (0_f64, 0_f64);
+        let mut since = None;
+        let mut reported = false;
+        while !a.is_empty() || !b.is_empty() {
+            let (x, y) = (next(a), next(b));
+            let at = x.min(y);
+            if x == at {
+                left = a[0].1;
+                a = &a[1..];
+            }
+            if y == at {
+                right = b[0].1;
+                b = &b[1..];
+            }
+            if (left - right).abs() <= 1.1 {
+                since = None;
+                reported = false;
+                continue;
+            }
+            let start = *since.get_or_insert(at);
+            if !reported && (x == y || next(a).min(next(b)) - start > 22.) {
+                self.findings
+                    .add("audio_timestamp", (at + right).round() as u64, || {
+                        json!({
+                            "sample_clock_ms":at,"offset_ms":right,"reference_offset_ms":left
+                        })
+                    });
+                reported = true;
+            }
+        }
     }
 
     fn audio(&mut self, expected: &Recording, actual: &Recording) -> Value {
@@ -562,13 +604,13 @@ impl Media {
         let mut baseline = None;
         if let Some(r) = reference {
             baseline = Some(r.summary(edit.rate, options.from_ms).0);
+            reference_check.compare_clocks(&r, &actual);
             let different = reference_check.compared as usize != actual.times.len()
                 || r.times.len() != actual.times.len()
-                || r.audio_gaps.len() != actual.audio_gaps.len()
-                || r.audio_gaps
-                    .iter()
-                    .zip(&actual.audio_gaps)
-                    .any(|((a, x), (b, y))| (a - b).abs() > 22. || (x - y).abs() > 1.1);
+                || reference_check
+                    .findings
+                    .kinds
+                    .contains_key("audio_timestamp");
             against_reference = Some(reference_check.report(&r, &actual, different));
         }
         let frames = if video { end - first } else { 0 };
