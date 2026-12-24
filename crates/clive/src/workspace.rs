@@ -23,11 +23,42 @@ impl Directory {
         Ok(Self(file))
     }
 
+    fn valid_name(name: &str) -> bool {
+        !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\0'])
+    }
+
     fn check(name: &str) -> Result<()> {
-        if name.starts_with('.') || name.is_empty() || name.contains('/') || name.contains('\0') {
+        if !Self::valid_name(name) {
             return Err("use a single non-hidden filename inside the workspace".into());
         }
         Ok(())
+    }
+
+    pub(crate) fn check_media_path(path: &str) -> Result<()> {
+        if !path.split('/').all(Self::valid_name) {
+            return Err(
+                "use a relative media path without empty, hidden, . or .. components".into(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Open a regular file below the media root without following any symlinks.
+    pub fn read_media(&self, mut path: &str) -> Result<File> {
+        Self::check_media_path(path)?;
+        let mut dir = self;
+        let mut child;
+        while let Some((name, rest)) = path.split_once('/') {
+            child = Self(File::from(openat(
+                &dir.0,
+                name,
+                OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+                Mode::empty(),
+            )?));
+            dir = &child;
+            path = rest;
+        }
+        dir.read(path)
     }
 
     /// Open a regular file directly in this directory without following symlinks.

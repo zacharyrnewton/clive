@@ -61,15 +61,19 @@ media access to file descriptors and runs decoders without a sandbox.
 
 ## Choose a workspace
 
-Choose existing directories for read access and for generated files.
-Commands take individual filenames within these directories. Use a separate,
-private work directory. Media and work files must be regular files directly
-in their directory. Symlinks, hidden names, subpaths and overwriting an
-existing output are rejected. Directory selection and executable locations
-are trusted inputs supplied by the operator. Keep the work directory under
-your control during edits. Use a filesystem with hard links for the work
-directory so new outputs can be published without overwriting anything.
-Clive checks hard-link support before starting an encode.
+Choose an existing media directory and a separate, private work directory.
+The operator supplies these trusted roots and executable locations.
+
+- **Media** can stay in subfolders. Use the same path relative to the media
+  root in inspection commands and in each source's `file` field. Separate
+  names with `/`. Clive rejects absolute paths, empty components, `.` and `..`.
+- **Work files** including projects, edit JSON, exports and other outputs use
+  single filenames directly in the work directory. Keep it under your control.
+  Clive checks for hard-link support before encoding so it can publish new
+  outputs without overwriting existing files.
+
+Both directories require regular files. Hidden names and symlinks are
+rejected at every step below either root.
 
 ```sh
 mkdir -p work
@@ -81,8 +85,34 @@ clive-studio media work compare left.mp4 right.mp4 500
 
 Each `.clive` project is one versioned JSON file. It stores the accepted
 edit, source fingerprints, revision and history. Keep the original
-recordings in the media directory. Rename older `.clive.json` files to
-end in `.clive` before opening them.
+recordings in place. Rename older `.clive.json` files to end in `.clive`
+before opening them.
+
+### Recordings with the same filename
+
+Give each recording its own source key. For two synchronized tracks with
+at least one second of audio, use the common folder as the media root.
+
+```sh
+clive-studio media work probe Host/Tracks/take.wav
+clive-studio media work probe Guest/Tracks/take.wav
+clive-studio media work apply session.clive 0 <<'JSON'
+{
+  "audio": {"end_sample": 48000},
+  "sources": {
+    "host":  {"file": "Host/Tracks/take.wav", "gain_db": -6},
+    "guest": {"file": "Guest/Tracks/take.wav", "gain_db": -6}
+  }
+}
+JSON
+clive-studio media work show session.clive --edit
+clive-studio media work render session.clive wav session.wav
+```
+
+Reopen with the same media root or a copy of the tree. `show` can recover
+the saved paths even with originals offline. If a required recording is
+missing, restore it at that path and retry. Clive never substitutes another
+file with the same name.
 
 ## Make an audio master
 

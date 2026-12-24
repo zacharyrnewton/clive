@@ -58,6 +58,46 @@ fn workspaces_pin_directories_reject_links_and_publish_only_complete_new_files()
     Ok(())
 }
 
+#[test]
+fn only_media_reads_can_descend_through_visible_directories() -> Result<()> {
+    let temp = Scratch::new();
+    let root = temp.0.join("media");
+    let take = root.join("Day 1/cam");
+    fs::create_dir_all(&take)?;
+    fs::write(take.join("clip"), b"frame")?;
+    fs::write(take.join(".hidden"), b"private")?;
+    fs::create_dir(root.join(".hidden"))?;
+    fs::write(root.join(".hidden/clip"), b"private")?;
+    let outside = temp.0.join("clip");
+    fs::write(&outside, b"outside")?;
+    symlink(&temp.0, root.join("Day 1/link"))?;
+    symlink(take.join("clip"), take.join("alias"))?;
+    let dir = Directory::open(&root)?;
+    let path = "Day 1/cam/clip";
+    assert!(dir.read(path).is_err());
+    assert!(dir.create("Day 1/out", |_| Ok(())).is_err());
+    for invalid in [
+        "",
+        outside.to_str().unwrap(),
+        "Day 1/../../clip",
+        "Day 1//cam/clip",
+        "Day 1/./cam/clip",
+        "Day 1/cam/../cam/clip",
+        "Day 1/cam/clip/",
+        "Day 1/cam/clip\0",
+        ".hidden/clip",
+        "Day 1/cam/.hidden",
+        "Day 1/link/clip",
+        "Day 1/cam/alias",
+        "Day 1/cam",
+    ] {
+        assert!(dir.read_media(invalid).is_err(), "{invalid:?}");
+    }
+    fs::rename(root, temp.0.join("moved"))?;
+    assert_eq!(std::io::read_to_string(dir.read_media(path)?)?, "frame");
+    Ok(())
+}
+
 fn edit() -> Edit {
     serde_json::from_value(json!({
         "size":[640,360],"rate":[30000,1001],"start_ms":1001,"end_ms":7007,
@@ -550,16 +590,28 @@ fn multicam_render_and_preview() -> Result<()> {
     let media = Media::bundled()?;
     let temp = Scratch::new();
     let dir = Directory::open(&temp.0)?;
-    dir.create("a.webm", |out| media.fixture(out, 50, 440, "bt709", 1))?;
-    dir.create("b.webm", |out| media.fixture(out, 210, 880, "bt709", 1))?;
+    let mut cut = edit();
+    for (id, luma, hz) in [("a", 50, 440), ("b", 210, 880)] {
+        let path = format!("cameras/{id}/take.webm");
+        fs::create_dir_all(temp.0.join("cameras").join(id))?;
+        media.fixture(File::create(temp.0.join(&path))?, luma, hz, "bt709", 1)?;
+        cut.sources.get_mut(id).unwrap().file = path;
+    }
     dir.create("title.png", |out| {
-        media.frame(dir.read("a.webm")?, 0, 640, out)
+        media.frame(dir.read_media(&cut.sources["a"].file)?, 0, 640, out)
     })?;
-    let levels = media.levels(dir.read("a.webm")?, -35., 100)?;
+    let levels = media.levels(dir.read_media(&cut.sources["a"].file)?, -35., 100)?;
     assert_eq!(levels["active_ms"].as_array().unwrap().len(), 2);
     let name = "test.clive";
     let apply = |e, revision, dry| media.change(&dir, &dir, name, revision, Change::Apply(e), dry);
-    let bad_name = media.change(&dir, &dir, "test.json", 0, Change::Apply(edit()), false);
+    let bad_name = media.change(
+        &dir,
+        &dir,
+        "test.json",
+        0,
+        Change::Apply(cut.clone()),
+        false,
+    );
     assert!(bad_name.unwrap_err().to_string().contains(".clive"));
     assert!(!temp.0.join("test.json").exists());
     for (file, transfer, sar, reason) in [
@@ -567,7 +619,7 @@ fn multicam_render_and_preview() -> Result<()> {
         ("wide.webm", "bt709", 2, "square pixels"),
     ] {
         dir.create(file, |out| media.fixture(out, 50, 440, transfer, sar))?;
-        let mut invalid = edit();
+        let mut invalid = cut.clone();
         invalid.sources.get_mut("a").unwrap().file = file.into();
         let error = apply(invalid, 0, true).unwrap_err();
         assert!(error.to_string().contains(reason), "{file}: {error}");
@@ -575,7 +627,7 @@ fn multicam_render_and_preview() -> Result<()> {
     let short = Edit {
         rate: [2, 1],
         end_ms: 7800,
-        ..edit()
+        ..cut.clone()
     };
     assert!(
         apply(short, 0, true)
@@ -583,21 +635,22 @@ fn multicam_render_and_preview() -> Result<()> {
             .to_string()
             .contains("for b ends")
     );
-    let mut zero = edit();
+    let mut zero = cut.clone();
     zero.start_ms = 0;
     zero.shots[0].at_ms = 0;
     apply(zero, 0, true)?;
     assert!(!temp.0.join(name).exists());
-    let proposed = apply(edit(), 0, true)?;
-    let saved = apply(edit(), 0, false)?;
+    let proposed = apply(cut.clone(), 0, true)?;
+    let saved = apply(cut.clone(), 0, false)?;
     assert_eq!(saved["removed"], json!([]));
     assert_eq!(proposed["added"], saved["added"]);
     let first = Project::load(&dir, name)?.edit().clone();
+    assert_eq!(first.sources, cut.sources);
     assert_eq!(first.shots[1].label, first.shots[2].label);
     assert_ne!(first.shots[1].id, first.shots[2].id);
     assert!(first.shots[3].label.is_none());
     assert!(
-        apply(edit(), 0, false)
+        apply(cut.clone(), 0, false)
             .unwrap_err()
             .is::<RevisionConflict>()
     );
@@ -629,7 +682,7 @@ fn multicam_render_and_preview() -> Result<()> {
         assert_eq!(before.id, after.id);
     }
     assert_eq!(
-        apply(edit(), 1, false)
+        apply(cut, 1, false)
             .unwrap_err()
             .downcast_ref::<RevisionConflict>()
             .unwrap()
@@ -750,10 +803,21 @@ fn multicam_render_and_preview() -> Result<()> {
     }
     let inputs = project.originals(&dir, false);
     inputs.open("a")?;
-    fs::write(temp.0.join("a.webm"), b"replacement")?;
+    let original = temp.0.join(&first.sources["a"].file);
+    fs::rename(&original, temp.0.join("take.webm"))?;
+    let reopened = Project::load(&dir, name)?;
+    let error = dir
+        .create("missing.webm", |out| {
+            media.render(&reopened, &dir, out, Preset::CpuFallback, None)
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("cameras/a/take.webm"), "{error}");
+    assert!(!dir.exists("missing.webm")?);
+    fs::rename(temp.0.join("take.webm"), &original)?;
+    fs::copy(temp.0.join(&first.sources["b"].file), original)?;
     assert!(inputs.open("a").is_err());
     assert!(project.originals(&dir, true).open("a").is_err());
-    let error = apply(edit(), 6, false).unwrap_err();
+    let error = apply(reopened.edit().clone(), 6, false).unwrap_err();
     assert!(error.to_string().contains("media changed for a"), "{error}");
     Ok(())
 }

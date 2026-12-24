@@ -24,6 +24,8 @@ const USAGE: &str = "clive-studio MEDIA_DIR WORK_DIR <command>
   frame FILE TIME_MS WIDTH OUT.png
   transcribe FILE TIME_MS LENGTH_MS OUT.srt
 
+Use paths relative to MEDIA_DIR for FILE, REFERENCE and source file fields, e.g. host/take.wav.
+Keep projects, edit files, exports and outputs directly in WORK_DIR. Avoid symlinks and hidden names.
 Use a .clive project filename. Pipe one edit, pass - for interactive stdin or supply EDIT.json.
 Read revision and edit together with show PROJECT. Add --edit for just the JSON accepted by apply.
 Use storyline to order clips with attached sounds and B-roll. Show includes the resolved layout.
@@ -94,30 +96,35 @@ fn execute(args: &[String]) -> Result<Value> {
             return dst.create(out, |f| tools.render(&project, &src, f, preset, span));
         }
         ("doctor", []) => return tools.doctor(),
-        ("probe", [file]) => return tools.probe(src.read(file)?),
+        ("probe", [file]) => return tools.probe(src.read_media(file)?),
         ("levels", [file, level, gap]) => {
-            return tools.levels(src.read(file)?, level.parse()?, gap.parse()?);
+            return tools.levels(src.read_media(file)?, level.parse()?, gap.parse()?);
         }
-        ("check", [file]) => return tools.check(src.read(file)?),
+        ("check", [file]) => return tools.check(src.read_media(file)?),
         ("sync", [name, file]) => {
             return tools.sync(&Project::load(&dst, name)?, &src, dst.read(file)?);
         }
         ("align", [a, b, at @ ..]) if at.len() <= 1 => {
             return tools.align(
-                src.read(a)?,
-                src.read(b)?,
+                src.read_media(a)?,
+                src.read_media(b)?,
                 at.first().map(|v| v.parse()).transpose()?,
             );
         }
         ("compare", [a, b, radius, center @ ..]) if center.len() <= 1 => {
             let center = center.first().map_or(Ok(0), |v| v.parse())?;
-            return tools.compare(src.read(a)?, src.read(b)?, radius.parse()?, center);
+            return tools.compare(
+                src.read_media(a)?,
+                src.read_media(b)?,
+                radius.parse()?,
+                center,
+            );
         }
         ("frame", [file, start, width, out]) => dst.create(out, |o| {
-            tools.frame(src.read(file)?, start.parse()?, width.parse()?, o)
+            tools.frame(src.read_media(file)?, start.parse()?, width.parse()?, o)
         })?,
         ("transcribe", [file, start, duration, out]) => dst.create(out, |o| {
-            tools.transcribe(src.read(file)?, start.parse()?, duration.parse()?, o)
+            tools.transcribe(src.read_media(file)?, start.parse()?, duration.parse()?, o)
         })?,
         _ => return Err(USAGE.into()),
     }
