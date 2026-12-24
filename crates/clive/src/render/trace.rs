@@ -15,7 +15,8 @@ pub(crate) fn timestamp(stats: &str) -> Result<f64> {
 }
 
 impl Media {
-    /// Predict a frame of a complete render. Decoder indices start at seek preroll.
+    /// Replay each active camera run from seek preroll to predict a complete render's frame.
+    /// Decoder indices start at preroll. Long continuous shots can require a long decode.
     pub fn trace(&self, project: &Project, media: &Directory, frame: u64) -> Result<Value> {
         let edit = project.edit();
         let frames = edit.frames()?;

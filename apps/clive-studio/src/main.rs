@@ -152,8 +152,12 @@ fn execute(args: &[String]) -> Result<Value> {
         }
         ("verify", [name, file, flags @ ..]) => {
             let mut options = clive::Verification::default();
+            let mut seen = std::collections::BTreeSet::new();
             let mut rest = flags;
-            while !rest.is_empty() {
+            while let Some(flag) = rest.first() {
+                if !seen.insert(flag) {
+                    return Err(format!("duplicate option {flag}").into());
+                }
                 rest = match rest {
                     [flag, a, b, tail @ ..] if flag == "--range" => {
                         options.range = Some([a.parse()?, b.parse()?]);

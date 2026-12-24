@@ -33,16 +33,12 @@ pub(crate) struct Decoder {
 }
 
 impl Decoder {
-    fn start(command: &mut Command) -> Result<Self> {
-        Self::with_log(command, 8192)
-    }
-
-    pub(crate) fn with_log(command: &mut Command, limit: u64) -> Result<Self> {
+    pub(crate) fn start(command: &mut Command) -> Result<Self> {
         let mut child = command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
-        let errors = Self::errors_with_limit(&mut child, limit);
+        let errors = Self::errors(&mut child);
         Ok(Self {
             child,
             errors: Some(errors),
@@ -50,14 +46,10 @@ impl Decoder {
     }
 
     pub(crate) fn errors(child: &mut Child) -> std::thread::JoinHandle<String> {
-        Self::errors_with_limit(child, 8192)
-    }
-
-    fn errors_with_limit(child: &mut Child, limit: u64) -> std::thread::JoinHandle<String> {
         let mut stderr = child.stderr.take().unwrap();
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
-            let _ = stderr.by_ref().take(limit).read_to_end(&mut bytes);
+            let _ = stderr.by_ref().take(8192).read_to_end(&mut bytes);
             let _ = std::io::copy(&mut stderr, &mut std::io::sink());
             String::from_utf8_lossy(&bytes).into_owned()
         })
@@ -117,19 +109,10 @@ impl Decoder {
         }
         let status = self.child.wait()?;
         if !status.success() {
-            let mut errors = self.errors.take().unwrap().join().unwrap_or_default();
-            errors.truncate(errors.floor_char_boundary(8192));
+            let errors = self.errors.take().unwrap().join().unwrap_or_default();
             return Err(format!("video decode failed ({status}): {}", errors.trim()).into());
         }
         Ok(false)
-    }
-
-    pub(crate) fn log(mut self) -> Result<String> {
-        self.errors
-            .take()
-            .unwrap()
-            .join()
-            .map_err(|_| "decoder log failed".into())
     }
 
     fn read(&mut self, data: &mut [u8]) -> Result<()> {

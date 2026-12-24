@@ -584,14 +584,16 @@ be large for a held slide. `frame_from_decoder_start` counts decoded
 frames including preroll for this seek, so use the timestamp to locate
 the picture in the file. Stills always select frame zero and have no
 timing error. This is a project prediction. It cannot establish which
-file produced an encoded frame.
+file produced an encoded frame. Tracing late in a long shot can be slow
+because Clive decodes from the start of the continuous camera run.
 
 `verify` decodes the export in **work**. It compares against a fresh
 Clive preview (WAV for audio-only projects) and optionally a same-range
 reference in **media**. Use the same half-open range as the render for
 intentional trims, in frames or in 48 kHz samples for audio-only projects.
 The reference must start at the first exported frame or sample. Verification
-needs space for one temporary render in work, unlinked before rendering.
+needs space for a temporary render and timestamp logs in work.
+Clive unlinks these files before use.
 Allow time for the render and decodes. Limits are two hours of project
 output and audio per file, and 864,000 decoded pictures per file.
 
@@ -603,24 +605,29 @@ insufficient sync evidence, and `consistent` means the checks found no
 difference within tolerance. A shared renderer defect can affect both
 the prediction and export. Use an independent reference for that check.
 
-- Frame counts are exact. Clive checks picture times against the project
-  grid and adjacent steps within 1.1 ms. It compares 32×18 YUV thumbnails
+- Picture projects count decoded frames. Audio-only projects flag unexpected
+  video and leave its count null. Clive checks picture times against the project
+  grid and adjacent steps within 1.1 ms. Reference comparisons check actual
+  timestamps against each other. It compares 32×18 YUV thumbnails
   in decode presentation order without frame-rate conversion. RMS errors
   above 8 flag picture or camera differences. A large change on only one
   side suggests a cut. Neighbor matches suggest skips or repeats. These
   are leads, especially during fast motion, fades or compression changes.
   Low motion can hide a duplicated frame or a switch between similar views.
-- Clive checks mono 8 kHz waveform lengths within one sample. It flags
+- Clive checks audio timestamps against sample progression before resampling
+  (1.1 ms tolerance) and mono 8 kHz waveform lengths within one sample. It flags
   100 ms blocks below −65 dBFS where the baseline exceeds −45 dBFS and
   the inverse. Planned silence, omissions and fades are in the prediction.
-  For sync it searches ±100 ms around up to two active blocks per five
-  seconds. Weak or ambiguous peaks (including repeated tones) reduce
-  confidence. Positive lag means later in the export. Lag or change from
+  For sync it searches ±100 ms around the loudest active block per 2.5 s.
+  Low correlation on active sound suggests a mismatch or larger offset.
+  Ambiguous peaks (including repeated tones) reduce confidence. A match
+  requires at least two reliable windows and 80% of sampled windows. Positive lag means later in the export. Lag or change from
   the first match above 2 ms is flagged, with jumps above 10 ms called
   out separately. Drift needs two matches. This samples mix timing and
   cannot establish lip sync.
 - Findings count affected frames or audio windows and include up to five
-  examples per kind. Rerun with `--from-ms` to see later examples while
+  examples per kind. Consecutive picture mismatches or silence and sound
+  changes share an example with an exclusive `end_ms`. Rerun with `--from-ms` to see later examples while
   retaining full counts. Times and frame indices start at zero in the
   export. Add the first frame of a trim before calling `trace`.
 

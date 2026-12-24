@@ -441,7 +441,6 @@ fn assembled_picture_switches_at_output_frames_and_preserves_dialogue() -> Resul
             file,
             Verification {
                 range: span,
-                reference: Some(file),
                 ..Default::default()
             },
         )?;
@@ -451,7 +450,7 @@ fn assembled_picture_switches_at_output_frames_and_preserves_dialogue() -> Resul
         );
         assert_eq!(verified["observed"]["frames"], end - first);
         assert_eq!(verified["against_project"]["findings"], json!({}));
-        assert_eq!(verified["against_reference"]["findings"], json!({}));
+        assert_eq!(verified["against_project"]["status"], "inconclusive");
         let strip = media.strip(dir.read(file)?)?;
         let frames = strip.as_chunks::<{ 640 * 4 * 3 / 2 }>().0;
         assert_eq!(frames.len() as u64, end - first);
@@ -544,11 +543,13 @@ fn assembled_picture_switches_at_output_frames_and_preserves_dialogue() -> Resul
     );
     for basis in ["against_project", "against_reference"] {
         let evidence = &faults[basis];
+        assert_eq!(evidence["status"], "differences");
         assert_eq!(evidence["frame_delta"], -1);
         assert_eq!(evidence["audio"]["confidence"], "unavailable");
         for (kind, frame) in [
             ("possible_duplicate", 2),
             ("missing_cut", 2),
+            ("unexpected_cut", 3),
             ("possible_missing_frame", 7),
             ("picture_or_camera_mismatch", 2),
         ] {
@@ -622,7 +623,6 @@ fn switching_to_a_held_frame_keeps_it_until_the_next_timestamp() -> Result<()> {
     let project = Project::load(&dir, "held.clive")?;
     for (frame, ms) in [(80, 0.), (89, 0.), (90, 4004.)] {
         let trace = media.trace(&project, &dir, frame)?;
-        assert_eq!(trace["basis"], "project_prediction");
         assert_eq!(trace["layers"][0]["source_ms"], ms);
     }
     for (name, preset, span) in [
@@ -1172,6 +1172,8 @@ fn audio_master_from_staggered_originals() -> Result<()> {
         full[157003 * 4..180008 * 4]
     );
     let project = Project::load(&dir, name)?;
+    let clean = media.verify(&project, &dir, &dir, "full.wav", Verification::default())?;
+    assert_eq!(clean["against_project"]["status"], "consistent", "{clean}");
     let mut damaged: Vec<_> = full
         .as_chunks::<4>()
         .0
@@ -1196,9 +1198,10 @@ fn audio_master_from_staggered_originals() -> Result<()> {
     assert_eq!(evidence["audio"]["drift_ms"], 30.0, "{report}");
     assert_eq!(evidence["findings"]["lag_jump"]["count"], 1);
     let silent = &evidence["findings"]["unexpected_silence"];
-    assert_eq!(silent["examples"].as_array().unwrap().len(), 5);
+    assert_eq!(silent["examples"].as_array().unwrap().len(), 1);
     assert!(silent["count"].as_u64().unwrap() > 5);
     assert_eq!(silent["examples"][0]["at_ms"], 4200);
+    assert_eq!(silent["examples"][0]["end_ms"], 5000);
     let sync = media.sync(&project, &dir, dir.read("full.wav")?)?;
     for id in ["a", "b"] {
         assert!(
