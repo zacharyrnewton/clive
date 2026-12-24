@@ -166,7 +166,7 @@ The saved edit retains a zero `start_ms` for compatibility. Use
   The recording must still overlap the source range.
 - Each microphone is downmixed to mono, high-pass
   filtered at 70 Hz and compressed after gain, with 1.4× makeup gain.
-  `master_db` adjusts the sum before a 0.72 peak limiter. `fade_ms` fades
+  `master_db` adjusts the sum before the master limiter. `fade_ms` fades
   both ends. Even at zero gain, the master includes this processing.
 - Both audio and video edits accept `gain_points`. Set up to 512 points
   across all microphones in increasing order per mic. Use the uncut shared
@@ -183,6 +183,47 @@ The saved edit retains a zero `start_ms` for compatibility. Use
 
 Reopen with `show` to revise the mix. Use the same revision, dry-run and
 undo workflow as for a picture edit. Every export reads the original tracks.
+
+### Set and verify master peaks
+
+Use these top-level edit fields for both audio and picture projects,
+including storylines. For example, to raise quiet dialogue while leaving
+headroom for louder passages, try a short range and then the full export.
+
+```sh
+clive-studio media work apply peaks.clive 0 <<'JSON'
+{
+  "audio": {"end_sample": 480000},
+  "sources": {"host": {"file": "host.mp4", "gain_db": 0}},
+  "master_db": 6,
+  "master_limiter": {"ceiling_db": -6},
+  "max_true_peak_db": -1
+}
+JSON
+clive-studio media work render peaks.clive wav quiet.wav 0 96000
+clive-studio work work levels quiet.wav -40 200
+clive-studio media work render peaks.clive wav final.wav
+clive-studio work work check final.wav
+```
+
+- `master_db` applies −30 to +18 dB before limiting. Omit `master_limiter`
+  or set it to `"legacy"` for the original 0.72 linear ceiling (−2.85 dBFS).
+  Set `{"ceiling_db": -6}` for a sample ceiling from −24 to 0 dBFS. Limiting
+  adds no makeup gain. Use `"off"` to bypass only the master limiter.
+  Excess gain can then clip the output.
+- `render` and `check` report decoded `sample_peak_db` in dBFS and
+  `true_peak_db` in dBTP. Clive estimates intersample peaks at 192 kHz
+  (4× for exports), including the edges of the file, and takes the higher
+  of that reading and the original sample peak. Silence gives null peaks.
+  Reconstruction and lossy encoding can push true peaks above the sample
+  ceiling.
+- Optionally set `max_true_peak_db` from −120 to 0 dBTP. Each WAV or WebM
+  render checks the actual encoded range before publishing. An overshoot
+  fails with the measured peak and limit and leaves no output. Use `show`
+  and reapply the complete edit at its current revision with a lower
+  `ceiling_db` or `master_db`, then render again. Omit the limit to measure
+  without rejecting overshoots. A cut through a waveform can introduce a
+  peak at the edge of a preview. Always verify the full deliverable.
 
 ## Make a multicamera cut
 
@@ -326,9 +367,9 @@ limiter's preroll or lookahead. Reduce overlap or export a less demanding
 range. Raising the open-file limit helps only when it sets the budget.
 
 The render report includes `sources_used` (distinct keys), `peak_picture_inputs`
-and `peak_audio_inputs`. Storyline ranges include up to one second of earlier
-audio and 5 ms of lookahead for the master limiter. These extra samples
-don't appear in the export.
+and `peak_audio_inputs`. With limiting enabled, storyline ranges include up
+to one second of earlier audio and 5 ms of lookahead for the master limiter.
+These extra samples don't appear in the export.
 
 ## Revise the cut
 

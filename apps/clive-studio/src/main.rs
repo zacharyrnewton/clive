@@ -29,6 +29,8 @@ Keep projects, edit files, exports and outputs directly in WORK_DIR. Avoid symli
 Use a .clive project filename. Pipe one edit, pass - for interactive stdin or supply EDIT.json.
 Read revision and edit together with show PROJECT. Add --edit for just the JSON accepted by apply.
 Use storyline to order clips with attached sounds and B-roll. Show includes the resolved layout.
+Set master_limiter to \"off\" or {\"ceiling_db\":-6} (default 0.72 linear).
+Set max_true_peak_db to reject renders above a decoded dBTP limit. Inspect peaks with check.
 Omit id for new shots. Keep assigned IDs when editing. Labels are optional and may repeat.";
 
 fn execute(args: &[String]) -> Result<Value> {
@@ -161,7 +163,7 @@ fn main() -> ExitCode {
                 ),
                 "render" => (
                     "render_failed",
-                    "Check doctor, input coverage and a fresh output filename.",
+                    "Check the reported error, mix settings, input coverage and output filename.",
                 ),
                 "doctor" => (
                     "bundle_failed",

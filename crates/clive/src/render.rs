@@ -1,5 +1,5 @@
 use crate::{
-    Directory, Edit, GainPoint, Media, Project, Result,
+    Directory, Edit, GainPoint, MasterLimiter, Media, Project, Result,
     assembly::{Assembly, Layer, Picture},
     project::Originals,
 };
@@ -502,10 +502,15 @@ impl Media {
                 format!("[{}:a:0]aformat=channel_layouts=mono", usize::from(!wav))
             }
         };
-        filters.push_str(&format!(
-            ",volume={:.8}dB,alimiter=limit=0.72:level=0:latency=1",
-            edit.master_db
-        ));
+        filters.push_str(&format!(",volume={:.8}dB", edit.master_db));
+        let ceiling = match edit.master_limiter {
+            MasterLimiter::Legacy => Some(0.72),
+            MasterLimiter::Off => None,
+            MasterLimiter::CeilingDb(db) => Some(10f64.powf(db / 20.)),
+        };
+        if let Some(limit) = ceiling {
+            filters.push_str(&format!(",alimiter=limit={limit}:level=0:latency=1"));
+        }
         if edit.storyline.is_none() {
             splice(edit, &mut filters);
         }
@@ -766,8 +771,10 @@ impl Media {
     /// Render a complete project or a half-open range on the assembled output.
     /// WAV ranges use 48 kHz samples. Both WebM presets use picture frames.
     /// Check original files and peak concurrent audio inputs for the requested range,
-    /// including limiter preroll and lookahead. Report distinct source keys and peak
-    /// picture and audio inputs. Supply a fresh, seekable file from [Directory::create].
+    /// including preroll and lookahead when limiting is enabled. Report distinct
+    /// source keys, peak picture and audio inputs, and decoded sound peaks.
+    /// Exceeding `max_true_peak_db` fails the render before publication.
+    /// Supply a fresh, seekable file from [Directory::create].
     pub fn render(
         &self,
         project: &Project,
@@ -799,9 +806,16 @@ impl Media {
         let range = Range { first, end };
         const LIMITER_PREROLL: u64 = 48_000;
         const LIMITER_LOOKAHEAD: u64 = 240;
-        let mix = Range {
-            first: clock(first).saturating_sub(LIMITER_PREROLL),
-            end: (clock(end) + LIMITER_LOOKAHEAD).min(samples),
+        let mix = if edit.master_limiter == MasterLimiter::Off {
+            Range {
+                first: clock(first),
+                end: clock(end),
+            }
+        } else {
+            Range {
+                first: clock(first).saturating_sub(LIMITER_PREROLL),
+                end: (clock(end) + LIMITER_LOOKAHEAD).min(samples),
+            }
         };
         let (peak_audio, mut required) = audio_inputs(plan.as_ref(), &inputs.microphones, mix)?;
         let program = [Picture {
@@ -886,26 +900,33 @@ impl Media {
             return Err(format!("encode failed: {cause} {errors}").trim_end().into());
         }
         output.rewind()?;
-        let samples = self.verify_samples(output, clock(end) - clock(first))?;
+        let audio = self.rendered_audio(output)?;
+        let expected = clock(end) - clock(first);
+        if audio.samples != expected {
+            return Err(format!(
+                "decoded {} audio samples, expected {expected}. Check microphone coverage",
+                audio.samples
+            )
+            .into());
+        }
+        if let Some(max) = edit.max_true_peak_db
+            && audio.true_peak_db > max
+        {
+            return Err(format!(
+                "decoded true peak {} dBTP exceeds {max} dBTP. Lower master_db or set master_limiter to a lower ceiling_db",
+                audio.true_peak_db
+            ).into());
+        }
         let mut report = json!({
-            "revision":project.revision, "samples":samples,"elapsed_ms":timer.elapsed().as_millis(),
+            "revision":project.revision, "samples":audio.samples,"elapsed_ms":timer.elapsed().as_millis(),
+            "sample_peak_db":audio.sample_peak_db, "true_peak_db":audio.true_peak_db,
+            "master_limiter":edit.master_limiter,"max_true_peak_db":edit.max_true_peak_db,
             "sources_used":required.len(), "peak_audio_inputs":peak_audio, "peak_picture_inputs":peak_picture
         });
         if !wav {
             report["frames"] = json!(end - first);
         }
         Ok(report)
-    }
-
-    fn verify_samples(&self, output: File, expected: u64) -> Result<u64> {
-        let samples = self.audio_length(output)?;
-        if samples != expected {
-            return Err(format!(
-                "decoded {samples} audio samples, expected {expected}. Check microphone coverage"
-            )
-            .into());
-        }
-        Ok(samples)
     }
 }
 

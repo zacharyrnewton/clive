@@ -7,7 +7,8 @@ mod workspace;
 
 pub use assembly::{Clip, Cutaway, Sound};
 pub use project::{
-    AudioTimeline, Batch, Change, Edit, GainPoint, Project, RevisionConflict, Shot, Source,
+    AudioTimeline, Batch, Change, Edit, GainPoint, MasterLimiter, Project, RevisionConflict, Shot,
+    Source,
 };
 pub use render::Preset;
 pub use workspace::Directory;
