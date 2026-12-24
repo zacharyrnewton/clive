@@ -63,27 +63,27 @@ fn render_options(name: &str, tail: &[String]) -> Result<(Export, Option<[u64; 2
         "h264" => return Err("H.264 encoding is unavailable. The mp4 preset uses VP9".into()),
         _ => return Err("choose preview, cpu-fallback, wav, mp4 or m4a".into()),
     };
-    let endpoint = |s: &str| {
-        s.parse()
-            .map_err(|_| "provide both range endpoints as nonnegative integers")
-    };
-    let (span, mut options) = match tail {
-        [a, b, rest @ ..] if !a.starts_with('-') => (Some([endpoint(a)?, endpoint(b)?]), rest),
-        _ => (None, tail),
+    let mut args = tail.iter().map(String::as_str);
+    let span = if tail.first().is_some_and(|s| s.parse::<i128>().is_ok()) {
+        let mut endpoint = || {
+            args.next()
+                .and_then(|s| s.parse().ok())
+                .ok_or("provide both range endpoints as nonnegative integers")
+        };
+        Some([endpoint()?, endpoint()?])
+    } else {
+        None
     };
     let (mut crf, mut kbps) = (None, None);
-    while let [flag, value, rest @ ..] = options {
-        match flag.as_str() {
+    while let Some(flag) = args.next() {
+        let value = args.next().unwrap_or_default();
+        match flag {
             "--crf" if crf.is_none() => crf = Some(value.parse().map_err(|_| "use --crf 0..63")?),
             "--audio-kbps" if kbps.is_none() => {
                 kbps = Some(value.parse().map_err(|_| "use --audio-kbps 32..192")?)
             }
             _ => return Err(format!("unknown or repeated render option: {flag}").into()),
         }
-        options = rest;
-    }
-    if !options.is_empty() {
-        return Err("provide both range endpoints and a value for each render option".into());
     }
     Ok((preset.configure(crf, kbps)?, span))
 }

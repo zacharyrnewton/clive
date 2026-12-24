@@ -173,31 +173,43 @@ struct Capabilities {
     input_formats: BTreeSet<String>,
     encoders: BTreeSet<String>,
     muxers: BTreeSet<String>,
-    vp9_superframe: bool,
+    bitstream_filters: BTreeSet<String>,
 }
 
 impl Capabilities {
-    fn require(&self, preset: Preset) -> Result<()> {
-        let video = preset.default_crf().is_some();
+    fn require(&self, preset: Preset, copy_video: bool) -> Result<()> {
+        let require = |available: &BTreeSet<String>, name: &str, kind: &str| -> Result<()> {
+            if !available.contains(name) {
+                return Err(format!(
+                    "missing {name} {kind} in media bundle, run scripts/build-media"
+                )
+                .into());
+            }
+            Ok(())
+        };
         let audio = preset.audio_encoder();
         let codec = if audio == "libopus" { "opus" } else { audio };
-        let muxer = preset.muxer();
-        let missing = if video && !self.encoders.contains("libvpx-vp9") {
-            "libvpx-vp9 encoder".to_owned()
-        } else if !self.encoders.contains(audio) {
-            format!("{audio} encoder")
-        } else if !self.muxers.contains(muxer) {
-            format!("{muxer} muxer")
-        } else if !self.input_codecs.contains(codec) {
-            format!("{codec} decoder")
-        } else if video && !self.input_codecs.contains("vp9") {
-            "vp9 decoder".to_owned()
-        } else if video && !self.vp9_superframe {
-            "vp9_superframe bitstream filter".to_owned()
-        } else {
-            return Ok(());
-        };
-        Err(format!("missing {missing} in media bundle, run scripts/build-media").into())
+        require(&self.encoders, audio, "encoder")?;
+        require(&self.input_codecs, codec, "decoder")?;
+        require(&self.muxers, preset.muxer(), "muxer")?;
+        if preset.default_crf().is_some() {
+            require(&self.input_codecs, "vp9", "decoder")?;
+            if copy_video {
+                require(&self.encoders, "wrapped_avframe", "encoder")?;
+            } else {
+                require(&self.encoders, "libvpx-vp9", "encoder")?;
+                require(&self.encoders, "rawvideo", "encoder")?;
+                require(&self.muxers, "rawvideo", "muxer")?;
+                require(&self.input_formats, "rawvideo", "demuxer")?;
+                require(&self.input_codecs, "rawvideo", "decoder")?;
+            }
+            require(
+                &self.bitstream_filters,
+                "vp9_superframe",
+                "bitstream filter",
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -491,7 +503,7 @@ impl Media {
             Preset::Mp4,
             Preset::M4a,
         ] {
-            match caps.require(preset) {
+            match caps.require(preset, false) {
                 Ok(()) => presets.push(preset),
                 Err(error) => {
                     unavailable.insert(preset, error.to_string());
@@ -516,7 +528,7 @@ impl Media {
             input_codecs: self.decodable()?,
             ..Default::default()
         };
-        for codec in "flac pcm_s24be alac vorbis prores dnxhd av1".split_whitespace() {
+        for codec in "flac pcm_s24be alac vorbis prores dnxhd av1 pcm_f32le".split_whitespace() {
             if !caps.input_codecs.contains(codec) {
                 return Err(format!(
                     "missing {codec} decoder in media bundle, run scripts/build-media"
@@ -558,14 +570,13 @@ impl Media {
                     );
                 }
             }
-            match option {
-                "-bsfs" => caps.vp9_superframe = available.contains("vp9_superframe"),
-                "-encoders" => caps
-                    .encoders
-                    .extend(available.into_iter().map(str::to_owned)),
-                "-muxers" => caps.muxers.extend(available.into_iter().map(str::to_owned)),
-                _ => {}
-            }
+            let components = match option {
+                "-bsfs" => &mut caps.bitstream_filters,
+                "-encoders" => &mut caps.encoders,
+                "-muxers" => &mut caps.muxers,
+                _ => continue,
+            };
+            components.extend(available.into_iter().map(str::to_owned));
         }
         Ok(caps)
     }

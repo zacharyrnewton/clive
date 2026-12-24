@@ -664,8 +664,8 @@ undo stack, use the current revision from `show`, for example
   Each mic gets a 70 Hz high pass, gain and speech compression. Adjust
   `master_db` before the peak limiter. `fade_ms` fades picture and sound
   at the outer edges. Inspect loudness and true peaks after encoding.
-- Both WebM presets use software VP9 and Opus. Preview caps width at 640.
-  `cpu-fallback` preserves the canvas size. Neither preset copies source chapters.
+- Preview caps width at 640. Both `cpu-fallback` and `mp4` preserve the canvas
+  size. No [export preset](#choose-an-export) copies source chapters.
 
 ### Evidence
 

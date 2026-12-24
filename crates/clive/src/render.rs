@@ -55,13 +55,15 @@ impl Preset {
         let mut export = Export::from(self);
         if let Some(value) = crf {
             if export.crf.is_none() || value > 63 {
-                return Err("--crf requires a video preset and a value from 0 to 63".into());
+                return Err("VP9 CRF requires a video preset and a value from 0 to 63".into());
             }
             export.crf = Some(value);
         }
         if let Some(value) = audio_kbps {
             if export.audio_kbps.is_none() || !(32..=192).contains(&value) {
-                return Err("--audio-kbps requires Opus or AAC and a value from 32 to 192".into());
+                return Err(
+                    "audio bitrate requires Opus or AAC and a value from 32 to 192 kbps".into(),
+                );
             }
             export.audio_kbps = Some(value);
         }
@@ -746,10 +748,10 @@ impl Media {
                 "pipe:0",
             ]);
         }
-        let (first, end) = if !video {
-            (range.first, range.end)
-        } else {
+        let (first, end) = if video {
             (edit.samples(range.first), edit.samples(range.end))
+        } else {
+            (range.first, range.end)
         };
 
         let mut origin = 0;
@@ -1105,12 +1107,12 @@ impl Media {
             Some(p) => (p.frames, p.samples),
             None => edit.base_duration()?,
         };
-        let total = if !video { samples } else { frames };
+        let total = if video { frames } else { samples };
         let [first, end] = span.unwrap_or([0, total]);
         if first >= end || end > total {
             return Err("invalid output range".into());
         }
-        let clock = |n| if !video { n } else { edit.samples(n) };
+        let clock = |n| if video { edit.samples(n) } else { n };
         let mut inputs = project.originals(src, preview);
         let range = Range { first, end };
         const LIMITER_PREROLL: u64 = 48_000;
@@ -1129,7 +1131,8 @@ impl Media {
         let (peak_audio, mut required, uses_program) =
             audio_inputs(plan.as_ref(), &inputs.microphones, mix, part_count)?;
         let caps = self.capabilities()?;
-        caps.require(preset)?;
+        let copy_video = matches!(export, Output::Assemble(..));
+        caps.require(preset, copy_video)?;
         if uses_program && edit.sources.values().any(|s| s.gate.is_some()) && !caps.mic_gate {
             return Err("microphone gates need amultiply, run scripts/build-media".into());
         }
@@ -1148,7 +1151,7 @@ impl Media {
             from: 0,
             length: frames,
         }];
-        let pieces = if !video || matches!(export, Output::Assemble(..)) {
+        let pieces = if !video || copy_video {
             &[][..]
         } else {
             plan.as_ref().map_or(program.as_slice(), |p| &p.picture)
@@ -1180,11 +1183,7 @@ impl Media {
         let mut child = self
             .encoder(project, audio, &range, export, samples)?
             .arg("fd:")
-            .stdin(if !video {
-                Stdio::null()
-            } else {
-                Stdio::piped()
-            })
+            .stdin(if video { Stdio::piped() } else { Stdio::null() })
             .stdout(output.try_clone()?)
             .stderr(Stdio::piped())
             .spawn()?;
@@ -1234,7 +1233,7 @@ impl Media {
             return Err(format!("encode failed: {cause} {errors}").trim_end().into());
         }
         output.rewind()?;
-        let expected_frames = matches!(export, Output::Assemble(..)).then_some(frames);
+        let expected_frames = copy_video.then_some(frames);
         let expected = clock(end) - clock(first);
         let aac = matches!(preset, Preset::Mp4 | Preset::M4a);
         if aac {

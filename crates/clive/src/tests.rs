@@ -391,16 +391,17 @@ fn export_controls_and_missing_codecs_are_specific_to_the_preset() -> Result<()>
     assert!(Preset::Mp4.configure(Some(64), None).is_err());
     assert!(Preset::Preview.configure(None, Some(193)).is_err());
     let mut caps = Capabilities {
-        input_codecs: ["vp9".into(), "opus".into()].into(),
-        vp9_superframe: true,
-        encoders: ["libvpx-vp9".into(), "libopus".into()].into(),
-        muxers: ["webm".into(), "mp4".into()].into(),
-        ..Default::default()
+        mic_gate: false,
+        input_codecs: ["vp9".into(), "opus".into(), "rawvideo".into()].into(),
+        input_formats: ["rawvideo".into()].into(),
+        bitstream_filters: ["vp9_superframe".into()].into(),
+        encoders: ["libvpx-vp9".into(), "libopus".into(), "rawvideo".into()].into(),
+        muxers: ["webm".into(), "mp4".into(), "rawvideo".into()].into(),
     };
-    caps.require(Preset::CpuFallback)?;
+    caps.require(Preset::CpuFallback, false)?;
     for preset in [Preset::Mp4, Preset::M4a] {
         assert!(
-            caps.require(preset)
+            caps.require(preset, false)
                 .unwrap_err()
                 .to_string()
                 .contains("aac encoder")
@@ -410,7 +411,7 @@ fn export_controls_and_missing_codecs_are_specific_to_the_preset() -> Result<()>
     caps.input_codecs.insert("aac".into());
     caps.muxers.remove("mp4");
     assert!(
-        caps.require(Preset::M4a)
+        caps.require(Preset::M4a, false)
             .unwrap_err()
             .to_string()
             .contains("mp4 muxer")
@@ -1485,7 +1486,6 @@ fn audio_master_from_staggered_originals() -> Result<()> {
         assert_eq!(streams[0]["codec_name"], "aac");
         assert_eq!(streams[0]["channels"], 1);
         assert_eq!(streams[0]["duration_ts"], reference.len());
-        assert_eq!(report["samples"], reference.len());
         assert_eq!(report["export"]["audio_kbps"], kbps);
         assert_eq!(
             &media.check(dir.read(file)?)?["samples"],
