@@ -1311,13 +1311,13 @@ fn scan_samples_real_timestamps_and_places_sheet_tiles_in_order() -> Result<()> 
         })?["rows"],
         scan["rows"]
     );
-    assert_eq!(
-        video(Scan {
-            step_ms: 500,
-            ..range
-        })?["rows"][1]["pts_us"],
-        700000
-    );
+    let sparse = video(Scan {
+        step_ms: 500,
+        ..range
+    })?;
+    assert_eq!(sparse["count"], 2);
+    assert_eq!(sparse["rows"][0]["pts_us"], 100000);
+    assert_eq!(sparse["rows"][1]["pts_us"], 700000);
     let sheet = dir.create("tiles.png", |out| {
         media.sheet(dir.read("vfr.webm")?, range, out)
     })?;
@@ -1402,7 +1402,7 @@ fn scan_bounds_audio_pages_and_invalidates_cached_measurements() -> Result<()> {
     let page = audio(dense, Some([0, 64]))?;
     assert_eq!(page["count"], 8192);
     assert_eq!(page["cache"]["hit"], false);
-    assert!(serde_json::to_vec(&page)?.len() < 10000);
+    assert_eq!(page["rows"].as_array().unwrap().len(), 64);
     assert!(
         audio(
             Scan {

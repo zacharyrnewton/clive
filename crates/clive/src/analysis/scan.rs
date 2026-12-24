@@ -129,11 +129,16 @@ impl Measurements {
     }
 }
 
-fn cached(work: &Directory, name: &str) -> Result<Measurements> {
+fn cached(work: &Directory, name: &str) -> Result<Option<Measurements>> {
+    let file = match work.read(name) {
+        Ok(file) => file,
+        Err(e) if e.downcast_ref::<nix::errno::Errno>() == Some(&nix::errno::Errno::ENOENT) => {
+            return Ok(None);
+        }
+        Err(e) => return Err(e),
+    };
     let mut bytes = Vec::new();
-    work.read(name)?
-        .take(CACHE_BYTES + 1)
-        .read_to_end(&mut bytes)?;
+    file.take(CACHE_BYTES + 1).read_to_end(&mut bytes)?;
     let (checksum, data) = bytes.split_at_checked(32).ok_or("short scan cache")?;
     if bytes.len() > CACHE_BYTES as usize
         || checksum
@@ -145,7 +150,7 @@ fn cached(work: &Directory, name: &str) -> Result<Measurements> {
     {
         return Err("invalid scan cache, retry without --cache".into());
     }
-    Ok(serde_json::from_slice(data)?)
+    Ok(Some(serde_json::from_slice(data)?))
 }
 
 impl Media {
@@ -171,14 +176,12 @@ impl Media {
             return Err("use a zero-based offset below 8192 and 1..64 rows".into());
         }
         let before = stamp(&source)?;
-        let key = serde_json::to_vec(&("scan-v1", &before, track, range))?;
+        let key = serde_json::to_vec(&("scan-v2", &before, track, range))?;
         let name = format!("scan-{:x}.cache", Sha256::digest(key));
-        let hit = match cache {
-            Some(work) => work.exists(&name)?,
-            None => false,
-        };
-        let data = if let Some(work) = cache.filter(|_| hit) {
-            cached(work, &name)?
+        let prior = cache.map(|work| cached(work, &name)).transpose()?.flatten();
+        let hit = prior.is_some();
+        let data = if let Some(data) = prior {
+            data
         } else {
             match track {
                 Track::Video => {
@@ -221,7 +224,7 @@ impl Media {
         limit: usize,
         mut visit: impl FnMut(&[u8]),
     ) -> Result<Vec<Frame>> {
-        let matrix = self.input_matrix(&mut source, Some("scan"))?;
+        let (matrix, indexed) = self.picture_probe(&mut source, Some("scan"))?;
         let start = range.start_ms * 1000;
         let end = range.end_ms * 1000;
         let step = range.step_ms * 1000;
@@ -234,43 +237,40 @@ impl Media {
         filters += &format!(
             ",scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease:flags=area{matrix},format=rgb24,pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2"
         );
-        let mut decoder = Decoder::with_log(
-            self.decode_input(source, range.start_ms, true).args([
-                "-copyts",
-                "-start_at_zero",
-                "-map",
-                "0:v:0",
-                "-vf",
-                &filters,
-                "-fps_mode",
-                "passthrough",
-                "-enc_time_base:v",
-                "filter",
-                "-stats_enc_pre",
-                "pipe:2",
-                "-stats_enc_pre_fmt",
-                "{pts}",
-                "-frames:v",
-                &(limit + 1).to_string(),
-                "-f",
-                "rawvideo",
-                "pipe:1",
-            ]),
-            16 * (limit as u64 + 1) + 8192,
-        )?;
-        let mut previous = vec![0; PIXELS];
-        let mut current = vec![0; PIXELS];
-        let mut frames = Vec::new();
-        while decoder.output().read(&mut current[..1])? != 0 {
-            decoder.output().read_exact(&mut current[1..])?;
+        let seek = if indexed { range.start_ms } else { 0 };
+        let mut cmd = self.decode_input(source, seek, true);
+        cmd.args([
+            "-map",
+            "0:v:0",
+            "-vf",
+            &filters,
+            "-fps_mode",
+            "passthrough",
+            "-f",
+            "rawvideo",
+        ]);
+        let mut previous = Vec::new();
+        let mut frames: Vec<Frame> = Vec::new();
+        Decoder::packets(cmd, |pts, current| {
+            if current.len() != PIXELS || !(start..end).contains(&pts) {
+                return Err("unexpected scan frame size or timestamp".into());
+            }
+            if let Some(last) = frames.last() {
+                if last.pts_us > pts {
+                    return Err("out-of-order frame timestamps".into());
+                }
+                if step > 0 && (last.pts_us - start) / step == (pts - start) / step {
+                    return Ok(true);
+                }
+            }
             if frames.len() == limit {
                 return Err(format!(
                     "more than {limit} frames, shorten the range or increase the step"
                 )
                 .into());
             }
-            visit(&current);
-            let change = (!frames.is_empty()).then(|| {
+            visit(current);
+            let change = (!previous.is_empty()).then(|| {
                 let sum: u32 = current
                     .iter()
                     .zip(&previous)
@@ -278,94 +278,78 @@ impl Media {
                     .sum();
                 (sum as f64 * 100. / PIXELS as f64).round() / 100.
             });
-            frames.push(Frame { pts_us: 0, change });
-            std::mem::swap(&mut current, &mut previous);
-        }
-        let log = decoder.finish()?;
-        let mut times = log.lines();
-        let mut last = None;
-        for frame in &mut frames {
-            let pts = times.next().ok_or("missing frame timestamp")?.parse()?;
-            if !(start..end).contains(&pts) || last.is_some_and(|t| t > pts) {
-                return Err("invalid frame timestamp".into());
-            }
-            frame.pts_us = pts;
-            last = Some(pts);
-        }
-        if times.next().is_some() || frames.is_empty() {
-            return Err("no frames in range or mismatched timestamps".into());
+            frames.push(Frame {
+                pts_us: pts,
+                change,
+            });
+            previous.clear();
+            previous.extend_from_slice(current);
+            Ok(true)
+        })?;
+        if frames.is_empty() {
+            return Err("no frames in range".into());
         }
         Ok(frames)
     }
 
     fn windows(&self, source: File, range: Scan, threshold: i32) -> Result<Vec<Level>> {
-        let length = (range.end_ms - range.start_ms) * 48;
-        let seek = range.start_ms.saturating_sub(1000);
-        let skip = (range.start_ms - seek) * 48;
-        let stop = skip + length;
-        let mut decoder = Decoder::with_log(
-            self.decode(source, seek).args([
-                "-map",
-                "0:a:0",
-                "-af",
-                &format!("aresample=48000:async=1:first_pts=0,atrim=start_sample={skip}:end_sample={stop}"),
-                "-ac",
-                "1",
-                "-f",
-                "f32le",
-                "pipe:1",
-            ]),
-            8192,
-        )?;
-        let mut levels = Vec::new();
-        let mut at = 0;
-        let mut buffer = Vec::with_capacity(16384);
-        while at < length {
-            let goal = (range.step_ms * 48).min(length - at);
-            let mut samples = 0;
-            let mut energy = 0.;
-            let mut peak = 0_f64;
-            while samples < goal {
-                buffer.clear();
-                let bytes = ((goal - samples) * 4).min(16384);
-                decoder.output().take(bytes).read_to_end(&mut buffer)?;
-                let (values, tail) = buffer.as_chunks::<4>();
-                if !tail.is_empty() {
-                    return Err("truncated audio sample".into());
-                }
-                for v in values {
-                    let x = f64::from(f32::from_le_bytes(*v));
-                    if !x.is_finite() {
-                        return Err("non-finite audio sample".into());
-                    }
-                    energy += x * x;
-                    peak = peak.max(x.abs());
-                }
-                samples += values.len() as u64;
-                if buffer.len() < bytes as usize {
+        let start = range.start_ms * 48;
+        let end = range.end_ms * 48;
+        let window = range.step_ms * 48;
+        let mut cmd = self.decode(source, range.start_ms.saturating_sub(1000));
+        cmd.args([
+            "-map",
+            "0:a:0",
+            "-af",
+            &format!("aresample=48000,atrim=start_pts={start}"),
+            "-ac",
+            "1",
+            "-f",
+            "f32le",
+        ]);
+        let mut bins = vec![(0., 0_f64); (end - start).div_ceil(window) as usize];
+        let mut at = start;
+        Decoder::packets(cmd, |pts, packet| {
+            let (values, tail) = packet.as_chunks::<4>();
+            if !tail.is_empty() || pts < start {
+                return Err("invalid audio packet".into());
+            }
+            let mut skip = 0;
+            if at == start || pts.abs_diff(at) > 48 {
+                skip = at.saturating_sub(pts).min(values.len() as u64) as usize;
+                at = at.max(pts.min(end));
+            }
+            for v in &values[skip..] {
+                if at == end {
                     break;
                 }
+                let x = f64::from(f32::from_le_bytes(*v));
+                if !x.is_finite() {
+                    return Err("non-finite audio sample".into());
+                }
+                let (energy, peak) = &mut bins[((at - start) / window) as usize];
+                *energy += x * x;
+                *peak = peak.max(x.abs());
+                at += 1;
             }
-            if samples == 0 {
+            Ok(at < end)
+        })?;
+        let mut levels = Vec::new();
+        for (i, (energy, peak)) in bins.into_iter().enumerate() {
+            let start_sample = start + i as u64 * window;
+            if start_sample >= at {
                 break;
             }
+            let samples = (at - start_sample).min(window);
             let rms_db = db((energy / samples as f64).sqrt());
             levels.push(Level {
-                start_sample: range.start_ms * 48 + at,
+                start_sample,
                 samples,
                 rms_db,
                 peak_db: db(peak),
                 silent: rms_db < f64::from(threshold),
             });
-            at += samples;
-            if samples < goal {
-                break;
-            }
         }
-        if decoder.output().read(&mut [0])? != 0 {
-            return Err("audio exceeded scan range".into());
-        }
-        decoder.finish()?;
         Ok(levels)
     }
 
@@ -400,9 +384,10 @@ impl Media {
             ])
             .stdin(Stdio::piped())
             .stdout(output)
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()?;
         let mut pipe = encoder.stdin.take().unwrap();
+        let errors = Decoder::errors(&mut encoder);
         tiles.resize(width * height * 3, 0);
         let write = (|| {
             for row in tiles.chunks_exact(PIXELS * columns) {
@@ -416,10 +401,11 @@ impl Media {
         })();
         drop(pipe);
         let status = encoder.wait()?;
-        write?;
+        let log = errors.join().unwrap_or_default();
         if !status.success() {
-            return Err("sheet encoding failed".into());
+            return Err(format!("sheet encoding failed ({status}): {}", log.trim()).into());
         }
+        write?;
         Ok(json!({"columns":columns,"tile":[WIDTH,HEIGHT],"frames":frames}))
     }
 }

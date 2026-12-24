@@ -145,6 +145,8 @@ Measurements stop at EOF. An empty range or missing stream is an error.
   (0–255) between consecutive 160 × 90 thumbnails, including black padding.
   The first value is null. `summary.max_change` gives the largest change
   and its index. Motion, a flash and a camera switch can all score highly.
+  For MPEG-TS and MPEG-PS, picture decoding starts at the beginning of
+  the file to avoid missing frames after a seek between keyframes.
 - `sheet` uses the same sampling with a limit of 64 intervals or frames.
   It writes a new PNG with up to four columns. Read `frames` left to right,
   top to bottom for each tile's timestamp. Unused cells are black.
@@ -154,7 +156,9 @@ Measurements stop at EOF. An empty range or missing stream is an error.
   `samples`, RMS and sample peak in dBFS rounded to tenths with a −120 floor.
   `silent` means the reported RMS falls below the threshold. The summary
   counts samples in silent windows and locates the peak window. Stream
-  delays can add leading silence. Opposite channel polarities can cancel.
+  delays and timestamp gaps count as silence. Packet timing jitter up to
+  1 ms is treated as continuous after the first packet. Opposite channel
+  polarities can cancel.
 
 Scans write nothing by default. Append `--cache` to save measurements in
 the private work directory. Repeat with the same arguments and any page

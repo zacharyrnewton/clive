@@ -9,7 +9,7 @@ use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, BinaryHeap},
     fs::File,
-    io::{Read, Seek, Write},
+    io::{BufRead, BufReader, Read, Seek, Write},
     os::unix::net::UnixStream,
     process::{Child, Command, Stdio},
     sync::Mutex,
@@ -31,47 +31,70 @@ pub(crate) struct Decoder {
 
 impl Decoder {
     fn start(command: &mut Command) -> Result<Self> {
-        Self::with_log(command, 8192)
-    }
-
-    pub(crate) fn with_log(command: &mut Command, limit: u64) -> Result<Self> {
         let mut child = command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
-        let mut stderr = child.stderr.take().unwrap();
-        let errors = std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let _ = stderr.by_ref().take(limit).read_to_end(&mut bytes);
-            let _ = std::io::copy(&mut stderr, &mut std::io::sink());
-            String::from_utf8_lossy(&bytes).into_owned()
-        });
+        let errors = Self::errors(&mut child);
         Ok(Self {
             child,
             errors: Some(errors),
         })
     }
 
-    pub(crate) fn output(&mut self) -> &mut impl Read {
-        self.child.stdout.as_mut().unwrap()
+    pub(crate) fn errors(child: &mut Child) -> std::thread::JoinHandle<String> {
+        let mut stderr = child.stderr.take().unwrap();
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = stderr.by_ref().take(8192).read_to_end(&mut bytes);
+            let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+            String::from_utf8_lossy(&bytes).into_owned()
+        })
     }
 
-    pub(crate) fn finish(mut self) -> Result<String> {
-        let status = self.child.wait()?;
-        let log = self
-            .errors
-            .take()
-            .unwrap()
-            .join()
-            .map_err(|_| "decoder log failed")?;
-        if !status.success() {
-            return Err(format!(
-                "decode failed ({status}): {}",
-                log.chars().take(8192).collect::<String>()
-            )
-            .into());
+    pub(crate) fn packets(
+        mut cmd: Command,
+        mut visit: impl FnMut(u64, &[u8]) -> Result<bool>,
+    ) -> Result<()> {
+        let (reader, writer) = UnixStream::pair()?;
+        cmd.fd_mappings(vec![FdMapping {
+            parent_fd: writer.into(),
+            child_fd: 3,
+        }])?;
+        let mut decoder = Self::start(cmd.args([
+            "-copyts",
+            "-start_at_zero",
+            "-enc_time_base",
+            "filter",
+            "-stats_mux_pre",
+            "pipe:3",
+            "-stats_mux_pre_fmt",
+            "{pts} {size}",
+            "-flush_packets",
+            "1",
+            "pipe:1",
+        ]))?;
+        drop(cmd);
+        let mut packet = Vec::new();
+        for record in BufReader::new(reader).lines() {
+            let record = record?;
+            let (pts, size) = record.split_once(' ').ok_or("missing packet size")?;
+            let size = size.parse()?;
+            if !(1..=4 * 1024 * 1024).contains(&size) {
+                return Err("invalid raw packet size".into());
+            }
+            packet.resize(size, 0);
+            decoder.read(&mut packet)?;
+            if !visit(pts.parse()?, &packet)? {
+                return Ok(());
+            }
         }
-        Ok(log)
+        let status = decoder.child.wait()?;
+        if !status.success() {
+            let log = decoder.errors.take().unwrap().join().unwrap_or_default();
+            return Err(format!("decode failed ({status}): {}", log.trim()).into());
+        }
+        Ok(())
     }
 
     fn read(&mut self, data: &mut [u8]) -> Result<()> {
