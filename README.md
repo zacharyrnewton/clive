@@ -258,10 +258,44 @@ Named clips and connections read originals directly, ignoring shared
 offsets, padding and microphone processing. Their audio is downmixed to
 mono. Clive applies master gain, limiting and outer fades to the assembled
 mix. Preview and render ranges use this final output clock. An assembly
-needs at least one audio layer and supports up to 24 hours, 256 clips
-including connections, eight simultaneous audio layers and 512 total
-gain points. A program mix counts as one layer. Edits without a storyline
-keep their existing rendering behavior.
+needs at least one audio layer and supports up to 24 hours. Each connected
+sound can have up to 512 gain points of its own, separate from the 512
+shared across the microphones.
+
+### Large projects and render capacity
+
+Register media once under `sources` and reuse those keys throughout the
+edit. Leave `gain_db` off a source to keep it out of the microphone mix.
+There is no fixed count of sources, shots, clips or connections. Keep
+each edit and the saved project including history within 16 MiB.
+
+Applying an edit checks every registered file and probes the streams used
+by the shared program, clips and connections. Rendering only needs originals
+for the selected range, including audio processing around its boundaries.
+Clive decodes one picture at a time, or two for a split. A cutaway replaces
+the underlying picture. WAV exports skip picture entirely.
+
+Run `clive-studio doctor | jq .audio_input_limit` to see how many audio
+inputs Clive will mix at once on this machine. Each connected sound or
+independent clip with audio counts once. Each program clip counts all its
+enabled microphones. A crossfade between two four-mic program clips under
+music peaks at nine inputs. Adjacent clips without overlap share capacity.
+
+Clive budgets two inputs per available logical CPU with a floor of 24
+to accommodate existing mixes. The process open-file limit can lower that
+budget. Clive reserves 24 descriptors for the workspace, picture and
+encoder, then budgets three per audio input for files and pipes. This is
+an estimate. Other processes and memory pressure can still affect a render.
+You can save and revise a project that exceeds the local budget. A render
+over budget stops before encoding and reports the limiting resource,
+peak input count and 48 kHz output sample. The peak can fall in the
+limiter's preroll or lookahead. Reduce overlap or export a less demanding
+range. Raising the open-file limit helps only when it sets the budget.
+
+The render report includes `sources_used` (distinct keys), `peak_picture_inputs`
+and `peak_audio_inputs`. Storyline ranges include up to one second of earlier
+audio and 5 ms of lookahead for the master limiter. These extra samples
+don't appear in the export.
 
 ## Revise the cut
 
@@ -331,8 +365,11 @@ undo stack, use the current revision from `show`, for example
   later in that file for **both** picture and sound. Cuts and omissions
   round to the nearest frame relative to the program start. Sample
   positions round from absolute frame boundaries at 48 kHz. Ties round up.
-  If the edit starts between source frames, the opening picture can come
-  from the next frame. Preview indices refer to output frames after omissions.
+  Picture timestamps round to the output frame grid. A frame captured
+  before `start_ms + offset_ms` can still be on screen at the start of the
+  edit. For example, a slide held from 0 to 4 seconds remains visible for
+  the first three seconds of a cut starting at 1 second.
+  Preview indices refer to output frames after omissions.
   Validation checks decoder availability and coverage through the rounded end of
   the edit. A stream may start later than its container. For example, if
   video begins 7 ms late and its offset is zero, set `start_ms` and the
@@ -401,7 +438,7 @@ No models are downloaded by Clive.
 
 ### Current limits
 
-Use up to eight sources. Clive uses the first video and audio streams
+Clive uses the first video and audio streams
 in each file. Use progressive SDR video with square pixels. Check
 `field_order` in `probe` when available. Clive does not deinterlace
 video, so interlaced footage can show combing in motion. Clive rejects
@@ -413,12 +450,11 @@ use the decoder's BT.601 default. Inspect untagged footage visually.
 even for a short edit.
 Transcript requests cover up to two hours each. Projects and edit inputs
 are capped at 16 MiB including history. Branch before reaching this limit.
-Rendering runs in the foreground and decodes all active cameras, including
-omitted footage. Previews process audio from the start to preserve compressor
-state. Each clip and connected sound decodes audio from the start of
-its program or file, so many short excerpts late in long recordings
-can be slow. On recordings with multi-second video gaps, a seek may miss
-a held frame. For those passages preview from the beginning. There is no
+Rendering runs in the foreground. Repeated short shots can be slow
+because switching to another camera can require a new seek.
+Each selected clip or sound still decodes audio from the start of its
+program or file to preserve processing and timing. Without a storyline,
+previews process the microphone mix from the start. There is no
 persistent worker, automatic relinking, drift correction, GUI or MCP server.
 A killed process may leave an unpublished hidden temporary file.
 
@@ -434,7 +470,9 @@ in MP4 plus a WAV reference with a separate tone. It checks offset evidence
 across a cut, overlapping signals, gain changes, exact samples, a preview
 across the join, a revised mix and a repeat render after undo. Assembly
 tests check cutaway boundaries, unchanged dialogue under B-roll,
-crossfades, ducking and exact preview samples. A separate
+crossfades, ducking and exact preview samples. They also exercise a late
+preview across 501 clips with missing off-screen cameras and a mix that
+exceeds the local input budget. A separate
 test combines an AV1 keyframe in IVF with 24-bit big-endian AIFF and checks
 the decoded WebM picture and tone. Timings are observational.
 

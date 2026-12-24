@@ -1,6 +1,6 @@
 use crate::{Directory, Media, Project, Result, run};
 use serde_json::{Value, json};
-use std::fs::File;
+use std::{collections::BTreeMap, fs::File};
 
 const HZ: usize = 8000;
 const COUNT: &str = "astats=measure_perchannel=none:measure_overall=Number_of_samples";
@@ -116,6 +116,12 @@ impl Media {
         let mix = self.waveform(export)?;
         let mut tracks = serde_json::Map::new();
         let tick = |n| crate::project::round(n, 1, 6) as usize;
+        let mut layers = BTreeMap::<_, Vec<_>>::new();
+        if let Some(plan) = &plan {
+            for layer in &plan.audio {
+                layers.entry(layer.source).or_default().push(layer);
+            }
+        }
         for (id, source) in &edit.sources {
             let mut spans = vec![];
             if source.gain_db.is_some() {
@@ -123,8 +129,8 @@ impl Media {
                 for [from, to] in edit.audio_spans() {
                     let start = source.first_sample(edit) + from as i64;
                     let end = kept + to - from;
-                    if let Some(plan) = &plan {
-                        for layer in plan.audio.iter().filter(|l| l.source.is_none()) {
+                    if plan.is_some() {
+                        for layer in layers.get(&None).into_iter().flatten() {
                             let a = kept.max(layer.from);
                             let b = end.min(layer.from + layer.read_samples);
                             if a < b {
@@ -142,12 +148,8 @@ impl Media {
                     kept = end;
                 }
             }
-            if let Some(plan) = &plan {
-                for layer in &plan.audio {
-                    if layer.source == Some(id) {
-                        spans.push((layer.at, layer.from as i64, layer.read_samples, false));
-                    }
-                }
+            for layer in layers.get(&Some(id.as_str())).into_iter().flatten() {
+                spans.push((layer.at, layer.from as i64, layer.read_samples, false));
             }
             if spans.is_empty() {
                 continue;
