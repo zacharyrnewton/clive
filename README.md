@@ -564,6 +564,66 @@ as a freeze. Run `clive-studio` with no arguments or with `--help` for a
 plain-text command list. Commands return JSON on stdout and errors as JSON
 on stderr.
 
+### Trace and verify a render
+
+```sh
+clive-studio media work trace show.clive 120
+clive-studio media work verify show.clive program.webm
+clive-studio media work verify show.clive program.webm --reference approved.webm
+clive-studio media work verify show.clive excerpt.webm --range 90 210 --from-ms 1000
+```
+
+`trace` predicts a zero-based frame in a complete render of the current
+revision. Each layer names its source and screen position. Clive runs
+the renderer’s seek and frame selection on the original and reads the
+selected decoder timestamp. The fps filter rounds input times onto the
+output grid and holds the last eligible frame, extending the first
+picture backwards if necessary. `source_ms` and `target_ms` are relative
+to the file start. `error_ms` is selected minus requested time and can
+be large for a held slide. `frame_from_decoder_start` counts decoded
+frames including preroll for this seek, so use the timestamp to locate
+the picture in the file. Stills always select frame zero and have no
+timing error. This is a project prediction. It cannot establish which
+file produced an encoded frame.
+
+`verify` decodes the export in **work**. It compares against a fresh
+Clive preview (WAV for audio-only projects) and optionally a same-range
+reference in **media**. Use the same half-open range as the render for
+intentional trims, in frames or in 48 kHz samples for audio-only projects.
+The reference must start at the first exported frame or sample. Verification
+needs space for one temporary render in work, unlinked before rendering.
+Allow time for the render and decodes. Limits are two hours of project
+output and audio per file, and 864,000 decoded pictures per file.
+
+Read `against_project` and `against_reference` separately. A successful
+command returns JSON even when it finds differences. Counts and timestamps
+under `observed` come from decoded export streams. Deltas are export
+minus baseline. `differences` flags discrepancies, `inconclusive` means
+insufficient sync evidence, and `consistent` means the checks found no
+difference within tolerance. A shared renderer defect can affect both
+the prediction and export. Use an independent reference for that check.
+
+- Frame counts are exact. Clive checks picture times against the project
+  grid and adjacent steps within 1.1 ms. It compares 32×18 YUV thumbnails
+  in decode presentation order without frame-rate conversion. RMS errors
+  above 8 flag picture or camera differences. A large change on only one
+  side suggests a cut. Neighbor matches suggest skips or repeats. These
+  are leads, especially during fast motion, fades or compression changes.
+  Low motion can hide a duplicated frame or a switch between similar views.
+- Clive checks mono 8 kHz waveform lengths within one sample. It flags
+  100 ms blocks below −65 dBFS where the baseline exceeds −45 dBFS and
+  the inverse. Planned silence, omissions and fades are in the prediction.
+  For sync it searches ±100 ms around up to two active blocks per five
+  seconds. Weak or ambiguous peaks (including repeated tones) reduce
+  confidence. Positive lag means later in the export. Lag or change from
+  the first match above 2 ms is flagged, with jumps above 10 ms called
+  out separately. Drift needs two matches. This samples mix timing and
+  cannot establish lip sync.
+- Findings count affected frames or audio windows and include up to five
+  examples per kind. Rerun with `--from-ms` to see later examples while
+  retaining full counts. Times and frame indices start at zero in the
+  export. Add the first frame of a trim before calling `trace`.
+
 ### Offline transcription
 
 Clive uses NVIDIA Parakeet TDT 0.6B v3 in 25 European languages on CPU.

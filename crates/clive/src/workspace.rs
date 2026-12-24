@@ -84,13 +84,7 @@ impl Directory {
         self.publish(name, false, write)
     }
 
-    pub(crate) fn publish<T>(
-        &self,
-        name: &str,
-        replace: bool,
-        write: impl FnOnce(File) -> Result<T>,
-    ) -> Result<T> {
-        Self::check(name)?;
+    fn temporary(&self) -> Result<(String, File)> {
         static ID: AtomicU64 = AtomicU64::new(0);
         let (temp, file) = loop {
             let temp = format!(
@@ -109,6 +103,23 @@ impl Directory {
                 Err(e) => return Err(e.into()),
             }
         };
+        Ok((temp, file))
+    }
+
+    pub(crate) fn scratch(&self) -> Result<File> {
+        let (temp, file) = self.temporary()?;
+        unlinkat(&self.0, temp.as_str(), UnlinkatFlags::NoRemoveDir)?;
+        Ok(file)
+    }
+
+    pub(crate) fn publish<T>(
+        &self,
+        name: &str,
+        replace: bool,
+        write: impl FnOnce(File) -> Result<T>,
+    ) -> Result<T> {
+        Self::check(name)?;
+        let (temp, file) = self.temporary()?;
         let link = |to: &str| linkat(&self.0, temp.as_str(), &self.0, to, AtFlags::empty());
         let unlink = |path: &str| unlinkat(&self.0, path, UnlinkatFlags::NoRemoveDir);
         let result = (|| {
