@@ -585,12 +585,14 @@ undo stack, use the current revision from `show`, for example
   Matroska files, Clive uses the container duration. A short stream may
   fail during render. Clive preserves the initial audio delay and follows
   decoded timestamps. It adjusts the sample rate by up to 0.1% for small
-  timing errors and inserts silence or drops samples for gaps or overlaps
-  of about 10 ms or more. FFmpeg can remove timestamp jumps over 10 seconds
-  in MPEG-TS, MPEG-PS and Ogg before Clive sees them.
-  For Matroska and WebM it decodes audio from the start of the file to
-  avoid rounded seek timestamps. Late excerpts can take longer to render
-  or transcribe.
+  timing errors. If this leaves the audio short, Clive fills the tail
+  with silence up to the decoded packet timeline. Gaps or overlaps of
+  about 20 ms or more cause immediate silence insertion or sample removal.
+  Repeated timestamp jumps that large can cause audible dropouts.
+  FFmpeg can remove jumps over 10 seconds in MPEG-TS, MPEG-PS and Ogg
+  before Clive sees them. Clive decodes Matroska, WebM and MPEG-PS audio
+  from the start to avoid inaccurate seeks. Late excerpts can take longer
+  to render or transcribe.
 - Clive assigns each shot a unique ID. Set the first shot's `at_ms` to
   `start_ms`. Omit up to 32 disjoint interior intervals, leaving at least
   one frame between them. Move any switches inside an omission to a kept

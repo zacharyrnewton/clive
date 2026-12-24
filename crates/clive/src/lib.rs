@@ -102,8 +102,12 @@ impl AudioClock {
     }
 
     fn mono_filter(hz: usize, trim: i64) -> String {
+        let align = format!("aresample={hz}:async=1:first_pts=0:min_comp=0");
         let mut filter = format!(
-            "aresample={hz}:async=1:first_pts=0:min_comp=0:min_hard_comp=0.01:max_soft_comp=0.001,aformat=channel_layouts=mono"
+            "asplit[signal][clock];\
+             [signal]{align}:min_hard_comp=0.02:max_soft_comp=0.001,aformat=channel_layouts=mono[smooth];\
+             [clock]{align}:min_hard_comp=0.001,aformat=channel_layouts=mono[coverage];\
+             [smooth][coverage]amix=inputs=2:weights='1 0':normalize=0:duration=longest"
         );
         if trim < 0 {
             filter.push_str(&format!(",adelay={}S", -trim));
@@ -372,9 +376,9 @@ impl Media {
             .ok_or("invalid audio start")?;
         let mut seek = AudioSeek::Direct;
         let name = format["format_name"].as_str().unwrap_or_default();
-        if name == "matroska,webm" {
+        if matches!(name, "matroska,webm" | "mpeg") {
             seek = AudioSeek::FromStart;
-        } else if matches!(name, "avi" | "dv" | "mxf") || name.starts_with("mov,") {
+        } else {
             let mut latest = None;
             for video in streams.iter().filter(|s| s["codec_type"] == "video") {
                 let start = stream_start_us(video, origin)?
