@@ -102,15 +102,16 @@ impl AudioClock {
     }
 
     fn mono_filter(hz: usize, trim: i64, input: usize) -> String {
-        let stable_intervals = "st(2,if(lte(abs(PTS-N-ld(0)),SR/1000),ld(1)+1,0))";
-        let accept_offset = "eq(N,0)+gte(max(ld(1),ld(2)),2)+gte(abs(ld(0)-ld(3)),SR/10)";
-        let smoothed_offset = "ld(3)+(ld(0)-ld(3))*min(1,S/SR)";
+        let steady = "lte(abs(PTS-N-ld(0)),SR/1000)";
+        let confidence = format!("st(1,if({steady},min(5,ld(1)+1),4*eq(ld(1),5)))");
+        let accept_offset = "eq(N,0)+eq(ld(1),5)+gte(abs(ld(0)-ld(2)),SR/10)";
+        let smoothed_offset = "ld(2)+(ld(0)-ld(2))*min(1,S/SR)*lt(ld(1),4)";
         let align = format!("aresample={hz}:async=1:first_pts=0:min_comp=0");
         let mut filter = format!(
-            "asetpts='{stable_intervals};st(0,PTS-N);\
-             st(3,if({accept_offset},ld(0),{smoothed_offset}));st(1,ld(2));N+round(ld(3))',\
-             asplit[signal{input}][clock{input}];\
-             [signal{input}]{align}:min_hard_comp=0.01:max_soft_comp=0.001,aformat=channel_layouts=mono[smooth{input}];\
+            "asplit[signal{input}][clock{input}];\
+             [signal{input}]asetpts='{confidence};st(0,PTS-N);\
+             st(2,if({accept_offset},ld(0),{smoothed_offset}));N+round(ld(2))',\
+             {align}:min_hard_comp=0.01:max_soft_comp=0.001,aformat=channel_layouts=mono[smooth{input}];\
              [clock{input}]{align}:min_hard_comp=0.001,aformat=channel_layouts=mono[coverage{input}];\
              [coverage{input}][smooth{input}]amix=inputs=2:weights='0 1':normalize=0:duration=first"
         );

@@ -586,11 +586,15 @@ undo stack, use the current revision from `show`, for example
   fail during render. Clive preserves the initial audio delay and smooths
   rapidly changing packet timestamps. Audio scans measure the original
   timestamps and can differ from the render on irregular recordings.
-  Clive adjusts the sample rate by up to 0.1% for small timing errors.
-  An isolated 5 ms shift can take several seconds to correct. Gaps or
-  overlaps of about 10 ms or more on the corrected clock cause silence
-  insertion or sample removal. Clive trims or fills the tail with silence
-  to match the end of that clock.
+  After a steady run, Clive waits one packet to confirm a timestamp
+  change under 100 ms. A real gap can therefore start one packet late.
+  During jitter, Clive averages offsets until five consecutive intervals
+  agree with the sample count to within 1 ms. Repeated timestamp errors
+  can still look like a real shift. On this smoothed clock, Clive adjusts
+  the sample rate by up to 0.1% for small errors and inserts silence or
+  removes samples for gaps or overlaps of about 10 ms or more. A sustained
+  5 ms shift can take several seconds to correct. Clive trims the tail or
+  adds silence to match the decoded packet end with 1 ms tolerance.
   FFmpeg can remove jumps over 10 seconds in MPEG-TS, MPEG-PS and Ogg
   before Clive sees them. Clive decodes Matroska, WebM and MPEG-PS audio
   from the start to avoid inaccurate seeks. Late excerpts can take longer
