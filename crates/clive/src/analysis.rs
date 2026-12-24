@@ -48,6 +48,13 @@ fn audio_stats(log: &str) -> Result<Option<AudioStats>> {
     }))
 }
 
+fn decoded_frames(progress: &[u8]) -> Option<u64> {
+    String::from_utf8_lossy(progress)
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix("frame=")?.trim().parse::<u64>().ok())
+}
+
 fn db(amplitude: f64) -> f64 {
     (200. * amplitude.max(1e-6).log10()).round() / 10.
 }
@@ -218,23 +225,36 @@ impl Media {
         )
     }
 
-    pub(crate) fn rendered_audio(&self, file: File) -> Result<AudioStats> {
-        let out = self
-            .decode(file, 0)
-            .args([
-                "-loglevel",
-                "info",
-                "-nostats",
-                "-vn",
-                "-af",
-                METER,
-                "-f",
-                "null",
-                "-",
-            ])
-            .output()?;
+    pub(crate) fn measure_render(
+        &self,
+        file: File,
+        expected_frames: Option<u64>,
+    ) -> Result<AudioStats> {
+        let mut cmd = self.decode(file, 0);
+        cmd.args(["-loglevel", "info", "-nostats"]);
+        if expected_frames.is_some() {
+            cmd.args([
+                "-progress",
+                "pipe:1",
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0",
+                "-fps_mode",
+                "passthrough",
+            ]);
+        } else {
+            cmd.arg("-vn");
+        }
+        let out = cmd.args(["-af", METER, "-f", "null", "-"]).output()?;
         if !out.status.success() {
-            return Err("could not decode rendered audio".into());
+            return Err("could not decode rendered output".into());
+        }
+        if let Some(expected) = expected_frames {
+            let frames = decoded_frames(&out.stdout).ok_or("missing assembled picture")?;
+            if frames != expected {
+                return Err(format!("decoded {frames} video frames, expected {expected}").into());
+            }
         }
         audio_stats(&String::from_utf8_lossy(&out.stderr))?
             .ok_or_else(|| "missing rendered audio".into())
@@ -288,10 +308,7 @@ impl Media {
                     .ok()
             })
         };
-        let frames = String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .rev()
-            .find_map(|line| line.strip_prefix("frame=")?.trim().parse::<u64>().ok());
+        let frames = decoded_frames(&out.stdout);
         let audio = audio_stats(&log)?;
         Ok(json!({
             "frames":frames, "samples":audio.as_ref().map(|a| a.samples),
