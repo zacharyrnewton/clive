@@ -37,16 +37,22 @@ struct Findings {
 
 impl Findings {
     fn add(&mut self, kind: &'static str, ms: u64, evidence: impl FnOnce() -> Value) {
-        self.span(kind, ms, ms, evidence);
+        self.span(kind, ms, Some(ms), evidence);
     }
 
-    fn span(&mut self, kind: &'static str, ms: u64, end: u64, evidence: impl FnOnce() -> Value) {
+    fn span(
+        &mut self,
+        kind: &'static str,
+        ms: u64,
+        end: Option<u64>,
+        evidence: impl FnOnce() -> Value,
+    ) {
         let finding = self.kinds.entry(kind).or_default();
         finding.count += 1;
         if ms < self.from_ms {
             return;
         }
-        if end > ms
+        if end != Some(ms)
             && let Some(row) = finding.examples.last_mut()
             && row["end_ms"].as_u64().is_some_and(|prev| prev >= ms)
         {
@@ -54,7 +60,7 @@ impl Findings {
         } else if finding.examples.len() < 5 {
             let mut row = evidence();
             row["at_ms"] = json!(ms);
-            if end > ms {
+            if end != Some(ms) {
                 row["end_ms"] = json!(end);
             }
             finding.examples.push(row);
@@ -88,7 +94,7 @@ struct Recording {
     timestamps: Option<std::io::Lines<BufReader<UnixStream>>>,
     times: Vec<f64>,
     padding: usize,
-    audio_gaps: Vec<(u64, f64)>,
+    audio_gaps: Vec<(f64, f64)>,
     skipped_video: bool,
     video: Option<Decoder>,
     wave: Option<Vec<f32>>,
@@ -136,6 +142,7 @@ impl Recording {
                     && let Some(seconds) = audio["duration"]
                         .as_str()
                         .and_then(|v| v.parse::<f64>().ok())
+                        .filter(|v| v.is_finite() && *v > 0.)
                 {
                     let excess = wave
                         .len()
@@ -152,7 +159,7 @@ impl Recording {
                     let at = count.parse::<u64>()? as f64 * 1000. / rate as f64;
                     let error = timestamp(pts)? - at;
                     if (error - offset).abs() > 1.1 {
-                        audio_gaps.push((at.round() as u64, error));
+                        audio_gaps.push((at, error));
                         offset = error;
                     }
                 }
@@ -235,8 +242,8 @@ impl Recording {
         for &(ms, offset) in &self.audio_gaps {
             timing.add(
                 "audio_discontinuity",
-                ms,
-                || json!({"jump_ms":offset-prior,"offset_ms":offset}),
+                (ms+prior).round() as u64,
+                || json!({"jump_ms":offset-prior,"offset_ms":offset,"pts_ms":ms+offset,"sample_clock_ms":ms}),
             );
             prior = offset;
         }
@@ -271,6 +278,7 @@ struct Comparison {
     findings: Findings,
     compared: u64,
     indistinct: u64,
+    max_error: f64,
     aligned: bool,
 }
 
@@ -305,9 +313,10 @@ impl Comparison {
         expected.advance()?;
         let a = expected.current.as_ref().unwrap();
         let b = actual.current.as_ref().unwrap();
-        let end = actual.times.get(frame + 1).map_or(ms, |t| t.round() as u64);
+        let end = actual.times.get(frame + 1).map(|t| t.round() as u64);
         self.compared += 1;
         let error = distance(a, b);
+        self.max_error = self.max_error.max(error);
         let report = || json!({"frame":frame,"baseline_frame":baseline_frame,"rms_error":error});
         if error > 8. {
             self.findings
@@ -374,7 +383,7 @@ impl Comparison {
                 self.findings.span(
                     "unexpected_silence",
                     ms,
-                    ms + 100,
+                    Some(ms + 100),
                     || json!({"expected_db":level,"observed_db":observed}),
                 );
             }
@@ -382,7 +391,7 @@ impl Comparison {
                 self.findings.span(
                     "unexpected_sound",
                     ms,
-                    ms + 100,
+                    Some(ms + 100),
                     || json!({"expected_db":level,"observed_db":observed}),
                 );
             }
@@ -463,8 +472,17 @@ impl Comparison {
         } else {
             "consistent"
         };
+        let confidence = if self.compared == 0 {
+            "unavailable"
+        } else if (self.compared as usize) < actual.times.len().max(expected.times.len()) {
+            "partial"
+        } else if (self.indistinct + 1) * 5 >= 4 * self.compared {
+            "low_motion"
+        } else {
+            "thumbnail_only"
+        };
         json!({"status":status,"compared_frames":self.compared,"low_motion_frames":self.indistinct,
-            "picture_confidence":if self.compared==0 {"unavailable"} else if (self.indistinct+1)*5>=4*self.compared {"low_motion"} else {"thumbnail_only"},
+            "picture_confidence":confidence,"max_rms_error":(self.compared>0).then_some(self.max_error),
             "timing_mismatch":off_grid,
             "frame_delta":(!actual.skipped_video && !expected.skipped_video).then_some(actual.times.len() as i64-expected.times.len() as i64),
             "samples_8k_delta":samples,"audio":audio,"findings":self.findings.kinds})
@@ -550,7 +568,7 @@ impl Media {
                 || r.audio_gaps
                     .iter()
                     .zip(&actual.audio_gaps)
-                    .any(|((a, x), (b, y))| a.abs_diff(*b) > 22 || (x - y).abs() > 1.1);
+                    .any(|((a, x), (b, y))| (a - b).abs() > 22. || (x - y).abs() > 1.1);
             against_reference = Some(reference_check.report(&r, &actual, different));
         }
         let frames = if video { end - first } else { 0 };

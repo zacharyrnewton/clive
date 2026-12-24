@@ -610,14 +610,18 @@ the prediction and export. Use an independent reference for that check.
   grid and adjacent steps within 1.1 ms. Reference comparisons check actual
   timestamps against each other. Clive pairs 32×18 YUV thumbnails within
   1.1 ms of presentation time, skipping unmatched pictures so a lost frame
-  does not shift subsequent comparisons. RMS errors above 8 flag picture
+  does not shift subsequent comparisons. Partial coverage means some
+  frames were unpaired. RMS errors above 8 flag picture
   or camera differences. A large change on only one
   side suggests a cut. Neighbor matches suggest skips or repeats. These
   are leads, especially during fast motion, fades or compression changes.
   Low motion can hide a duplicated frame or a switch between similar views.
 - Clive checks audio timestamps against sample progression before resampling
   (1.1 ms tolerance) and compares cumulative offsets at gaps within 22 ms
-  of one another to allow for different packet sizes. Mono 8 kHz lengths
+  of one another to allow for different packet sizes. For audio gaps,
+  `at_ms` marks the expected playback boundary including prior jumps,
+  `pts_ms` the next observed timestamp and `sample_clock_ms` the decoded
+  sample position before timestamp compensation. Mono 8 kHz lengths
   must match within one sample after accounting for up to one AAC frame
   beyond the declared track duration. Clive checks 100 ms blocks every
   20 ms and flags levels below −65 dBFS where the baseline exceeds −45 dBFS and
@@ -632,9 +636,10 @@ the prediction and export. Use an independent reference for that check.
   cannot establish lip sync. Use `check` to assess loudness.
 - Findings count affected frames or audio windows and include up to five
   examples per kind. Consecutive picture mismatches or silence and sound
-  changes share an example with an exclusive `end_ms`. Rerun with
-  `--from-ms` to see later examples while retaining full counts. Times and frame indices start at zero in the
-  export. For a project picture mismatch, add the trim start to
+  changes share an example with an exclusive `end_ms` (null when the
+  final picture has no following timestamp). Rerun with `--from-ms` to
+  see later examples while retaining full counts. Times and frame indices
+  start at zero in the export. For a project mismatch, add the trim start to
   `baseline_frame` before calling `trace`. The export frame can differ
   from that index after a drop.
 
