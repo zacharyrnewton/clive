@@ -345,13 +345,17 @@ Use `scan video` to check the original timestamps.
 ### Read a cut report
 
 The report gives the video's `start_frame`, `end_frame` and an ordered
-`cuts` array. A continuous shot can have no cuts. Each candidate gives
-the first changed `frame`, its rounded grid time `at_ms` and a `score`
-from 0 to 64. The score measures the size of the change. Clive caps
-each channel difference at 64 before averaging and looks for local
-peaks, short inserts and sudden color shifts. A flash can look like a
-cut. Dissolves, similar pictures and runs of very short static shots
-can escape detection.
+`cuts` array. Each candidate gives the first changed `frame`, its rounded
+grid time `at_ms` and a `score` from 0 to 64. The score measures the
+size of the change. Clive caps each channel difference at 64 before
+averaging and looks for local peaks, short inserts and sudden color
+shifts.
+
+An empty `cuts` array doesn't prove the shot was continuous. Fast motion
+can hide hard cuts. Clive can also miss dissolves, cuts between similar
+pictures and runs of very short static shots, especially at the end of
+a clip. Flashes can look like cuts, and dropped or held frames during
+motion can produce low-scoring false candidates.
 
 Use `inspect_ms` with `frame` to see a candidate. Clive estimates the
 source time from the video start and rounds down because `frame` reads
