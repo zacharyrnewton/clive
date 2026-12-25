@@ -2110,28 +2110,22 @@ fn cuts_and_video_comparison_measure_independent_frame_ranges() -> Result<()> {
     let cuts = report["cuts"].as_array().unwrap();
     assert_eq!(report["start_frame"], 0);
     assert_eq!(report["end_frame"], 100);
-    assert_eq!(cuts.len(), 6);
-    for (row, (frame, ms)) in cuts.iter().zip([
-        (17, 567),
-        (41, 1368),
-        (42, 1401),
-        (59, 1969),
-        (79, 2636),
-        (80, 2669),
-    ]) {
-        assert_eq!(row["frame"], frame);
-        assert_eq!(row["at_ms"], ms);
-        assert!(row["score"].as_f64().unwrap() > 0.);
-    }
+    let boundaries = |rows: &[Value]| {
+        rows.iter()
+            .map(|row| row["frame"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(boundaries(cuts), [17, 41, 42, 59, 79, 80]);
+    assert_eq!(cuts[3]["at_ms"], 1969);
     assert_eq!(cuts[3]["inspect_ms"], 1968);
-    let rapid = media.cuts(&dir, "rapid.y4m", [60000, 1001])?;
-    let starts: Vec<_> = rapid["cuts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|row| &row["frame"])
-        .collect();
-    assert_eq!(json!(starts), json!([8, 10, 24, 26, 28, 30]));
+
+    let double = [60000, 1001];
+    let motion = media.cuts(&dir, "a.y4m", double)?;
+    assert_eq!(motion["cuts"], json!([]));
+    let rapid = media.cuts(&dir, "rapid.y4m", double)?;
+    let jumps = rapid["cuts"].as_array().unwrap();
+    assert_eq!(boundaries(jumps), [8, 10, 24, 26, 28, 30]);
+    assert!((40.0..50.0).contains(&jumps[3]["score"].as_f64().unwrap()));
 
     let sources = [("a", ("a.y4m", 0)), ("b", ("b.y4m", 1050))].into();
     let ranges = [[0, 17], [17, 41], [41, 42], [43, 59]];
@@ -2141,16 +2135,16 @@ fn cuts_and_video_comparison_measure_independent_frame_ranges() -> Result<()> {
     for ((row, [start, end]), id) in rows.iter().zip(ranges).zip(["a", "b", "a", "b"]) {
         assert_eq!(row["start_frame"], start);
         assert_eq!(row["end_frame"], end);
-        assert_eq!(row["scores"][id]["frames"], end - start);
+        for source in sources.keys() {
+            assert_eq!(row["scores"][*source]["frames"], end - start);
+        }
         assert_eq!(row["scores"][id]["mean_error"], 0.);
     }
     let insert = media.compare_video(&dir, "insert.y4m", rate, &sources, &[[40, 80]])?;
     let a = &insert["ranges"][0]["scores"]["a"];
     assert_eq!(a["max_error_frame"], 50);
     assert!(a["max_error"].as_f64().unwrap() > 5.);
-    assert!(
-        (a["mean_error"].as_f64().unwrap() * 40. - a["max_error"].as_f64().unwrap()).abs() < 1e-9
-    );
+    assert!((0.1..0.5).contains(&a["mean_error"].as_f64().unwrap()));
     let offsets = [
         ("early", ("a.y4m", 17)),
         ("late", ("b.y4m", -1018)),

@@ -56,11 +56,10 @@ fn aspect(video: &Value) -> Result<f64> {
 }
 
 struct Stream {
-    decoder: Decoder,
+    decoder: Option<Decoder>,
     first: u64,
     start_us: [i128; 2],
     aspect: f64,
-    ended: bool,
 }
 
 impl Stream {
@@ -71,7 +70,7 @@ impl Stream {
         rate: [u64; 2],
         offset: i64,
         from: Option<u64>,
-        reference_aspect: Option<f64>,
+        reference: Option<(f64, u64)>,
     ) -> Result<Self> {
         let meta = media.probe_and_rewind(&mut file)?;
         let input = Media::video_metadata(&meta, id)?;
@@ -88,12 +87,13 @@ impl Stream {
         let delay = (start * scale - fraction * den).max(0);
         let first =
             (crate::nearest_tick(delay * n, base * 1_000_000 * d) as u64).max(from.unwrap_or(0));
-        if reference_aspect.is_none() {
+        if reference.is_none() {
             let limit = frame_limit(rate)?;
             if first >= limit {
                 return Err(TOO_LONG.into());
             }
             if from.is_none()
+                && !input.linear
                 && !(meta["format"]["format_name"] == "ivf" && video["duration_ts"] == u32::MAX)
                 && let Some(ticks) = video["duration_ts"].as_u64()
                 && crate::nearest_tick(i128::from(ticks) * num * n, den * d) > i128::from(limit)
@@ -101,7 +101,7 @@ impl Stream {
                 return Err(TOO_LONG.into());
             }
         }
-        let aspect = reference_aspect.unwrap_or(aspect(video)?);
+        let (aspect, end) = reference.unwrap_or((aspect(video)?, u64::MAX));
         let matrix = input.matrix;
         let (seek, clock) = input.selection(rate, offset, first, 0);
         let filters = format!(
@@ -111,7 +111,7 @@ impl Stream {
              format=yuv444p,pad=256:144:(ow-iw)/2:(oh-ih)/2:eval=frame,scale=32:18:flags=area"
         );
         let mut cmd = media.grid_decoder(file, seek);
-        let decoder = Decoder::start(cmd.args([
+        cmd.args([
             "-map",
             "0:v:0",
             "-vf",
@@ -121,21 +121,25 @@ impl Stream {
             "-f",
             "rawvideo",
             "pipe:1",
-        ]))?;
+        ]);
+        let decoder = (first < end)
+            .then(|| Decoder::start(&mut cmd))
+            .transpose()?;
         Ok(Self {
             decoder,
             first,
             start_us: [delay, base],
             aspect,
-            ended: false,
         })
     }
 
     fn read(&mut self, pixels: &mut Thumbnail) -> Result<bool> {
-        if !self.ended {
-            self.ended = !self.decoder.next_frame(pixels)?;
+        if let Some(decoder) = &mut self.decoder
+            && !decoder.next_frame(pixels)?
+        {
+            self.decoder = None;
         }
-        Ok(!self.ended)
+        Ok(self.decoder.is_some())
     }
 
     fn next_change(&mut self, current: &Thumbnail, hold: u64) -> Result<(u64, Thumbnail, u32)> {
@@ -207,7 +211,7 @@ impl Media {
             if at + length > limit {
                 return Err(TOO_LONG.into());
             }
-            let last = video.ended;
+            let last = video.decoder.is_none();
             let (next_length, future, following) = video.next_change(&next, hold)?;
             let cut = change >= CUT_ERROR
                 && (2 * change > 5 * before.max(after) || color_jump(&previous, &current));
@@ -275,6 +279,7 @@ impl Media {
         if from.is_some_and(|frame| frame < video.first) {
             return Err(format!("reference video starts at frame {}", video.first).into());
         }
+        let end = ranges.last().map_or(limit, |r| r[1]);
         let mut inputs = BTreeMap::new();
         let mut streams = Vec::new();
         for (&id, &(file, offset)) in sources {
@@ -285,7 +290,7 @@ impl Media {
                 rate,
                 offset,
                 Some(video.first),
-                Some(video.aspect),
+                Some((video.aspect, end)),
             )
             .map_err(|e| format!("{id}: {e}"))?;
             streams.push((id, stream));

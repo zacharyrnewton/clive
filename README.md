@@ -381,10 +381,13 @@ Clive decodes the ranges in one pass, including any gaps. Each row in
 Use square-pixel SDR video. Analysis covers the first two hours of the
 reference clock, up to 10,000 cuts or ranges and eight sources with
 unique IDs of 1–128 bytes and offsets within two hours of zero. The CLI
-reserves `--range` as an option. MPEG-TS, MPEG-PS and Ogg decode from the
-beginning for each seek, including when rendering. If rotated footage
-changes size or pixel format midstream,
-use a copy with a fixed size and format.
+reserves `--range` as an option. If rotated footage changes size or pixel
+format midstream, use a copy with a fixed size and format.
+
+MPEG-TS, MPEG-PS and Ogg decode from the beginning for each seek. Many
+switches late in a long recording can make rendering slow. For faster
+seeks, remux a copy into MP4 or MKV without re-encoding if the codecs
+allow it. Check offsets again before editing.
 
 When building an edit, check that each camera covers the entire program
 even if it appears only briefly. Moving `start_ms` shifts the frame grid.
@@ -699,10 +702,9 @@ undo stack, use the current revision from `show`, for example
   still be on screen at the start of the edit. For example, a slide held
   from 0 to 4 seconds remains visible for the first three seconds of a
   cut starting at 1 second.
-  Preview indices refer to output frames after omissions. If both the
-  exact time base and the equivalent scaled frame duration exceed FFmpeg's
-  32-bit limits, Clive rounds the shift to the nearest tick of the
-  source clock.
+  Preview indices refer to output frames after omissions. On unusual
+  clocks where exact shifts would exceed FFmpeg's time base or timestamp
+  limits, Clive rounds the shift to the nearest source clock tick.
   Validation checks decoder availability and coverage through the rounded end of
   the edit. A stream may start later than its container. For example, if
   video begins 7 ms late and its offset is zero, set `start_ms` and the

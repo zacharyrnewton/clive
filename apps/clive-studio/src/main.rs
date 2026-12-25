@@ -224,7 +224,7 @@ fn execute(args: &[String]) -> Result<Value> {
         }
         ("cuts", [file, rate]) => return tools.cuts(&src, file, video_rate(rate)?),
         ("compare", [kind, reference, rate, args @ ..])
-            if kind == "video" && (rate.contains('/') || args.len() > 1) =>
+            if kind == "video" && rate.contains('/') =>
         {
             let rate = video_rate(rate)?;
             let (triples, rest) = args.as_chunks::<3>();
@@ -269,7 +269,12 @@ fn execute(args: &[String]) -> Result<Value> {
         }
         ("compare", [a, b, radius, center @ ..]) if center.len() <= 1 => {
             let center = center.first().map_or(Ok(0), |v| v.parse())?;
-            let reference = src.read_media(a)?;
+            let reference = match src.read_media(a) {
+                Err(e) if a == "video" => return Err(format!(
+                    "cannot open audio reference video: {e}. For pictures use compare video REFERENCE NUM/DEN ID FILE OFFSET_MS"
+                ).into()),
+                file => file?,
+            };
             let other = match src.read_media(b) {
                 Err(_) if b == "--windows" => return Err(USAGE.into()),
                 file => file?,

@@ -496,12 +496,15 @@ impl crate::VideoInput {
         let divisor = gcd(error.abs(), units);
         let factor = units / divisor;
         let hz = den * factor;
+        const MAX_SOURCE_SECONDS: i128 = 2 * 24 * 60 * 60 + 1;
         let correction = error / divisor;
         if error == 0 {
             (String::new(), duration)
         } else if hz <= i128::from(i32::MAX) {
             (format!("settb=1/{hz},setpts=PTS{correction:+},"), duration)
-        } else if i128::from(duration) * factor <= i128::from(i32::MAX) {
+        } else if i128::from(duration) * factor <= i128::from(i32::MAX)
+            && hz * MAX_SOURCE_SECONDS <= i128::from(i64::MAX)
+        {
             (
                 format!("settb=1/{den},setpts=PTS*{factor}{correction:+},"),
                 duration * factor as u64,
