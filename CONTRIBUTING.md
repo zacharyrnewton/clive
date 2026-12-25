@@ -23,27 +23,6 @@ for license, source and RustSec checks. Dependency checks need network access
 to refresh advisories. With no workspace members, the checks validate workspace
 metadata and fetch the advisory database, and explicitly skip target checks.
 
-## Media tests
-
-Run `scripts/check` after [building media](docs/build.md). `scripts/check media` prints
-release-mode timings for two synthetic 1280 × 720 cameras, moving markers
-and independent 440 Hz and 880 Hz tones. The test decodes the export and
-two previews to check source offsets, seek accuracy, shot boundaries, both
-sides of the split, chroma values, tone placement, microphone lag and
-sample count. A numbered 30 fps fixture includes a held frame, staggered
-stream starts, a 25 ms microphone adjustment and sample markers. It checks
-a cut and a seek at 30000/1001 fps. The audio benchmark generates
-staggered stereo FLAC and AAC in MP4 plus a WAV reference with a separate
-tone. It checks offset evidence across a cut, overlapping signals,
-gain changes, exact samples, a preview
-across the join, a revised mix and a repeat render after undo. Assembly
-tests check cutaway boundaries, unchanged dialogue under B-roll,
-crossfades, ducking and exact preview samples. They also exercise a late
-preview across 501 clips with missing off-screen cameras and a mix that
-exceeds the local input budget. A separate
-test combines an AV1 keyframe in IVF with 24-bit big-endian AIFF and checks
-the decoded WebM picture and tone. Timings are observational.
-
 ## Code comments
 
 Run `scripts/check comments` to test the rules and scan Rust and Bash sources.

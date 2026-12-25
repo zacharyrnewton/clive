@@ -1,28 +1,19 @@
 # Clive
 
 Clive is a local audio and video editor for agents on Linux and macOS.
+Use `clive-studio` to inspect recordings, sync microphones, cut between
+cameras and render a new file. Edits are reversible and originals stay
+untouched. Editing runs offline on the CPU.
 
-[Build from source](docs/build.md) · [Documentation](docs/README.md) · [Contributing](CONTRIBUTING.md)
+## Build from source
 
-An agent chooses the shots, timing and mix. Clive validates the edit and
-renders a new file on the CPU. Your recordings stay on your machine and
-the originals stay untouched. Editing works offline without a GPU or display.
+Clive is in development. Install [Rust and build tools](CONTRIBUTING.md)
+and the media dependencies for your platform.
 
-## What you can do
+- **Ubuntu** — `sudo apt install nasm pkg-config libvpx-dev libopus-dev libdav1d-dev zlib1g-dev libdigest-sha-perl curl xz-utils`
+- **Apple Silicon** — `brew install libvpx opus dav1d pkgconf`
 
-- **Inspect recordings.** Find scene changes, extract frames and line up
-  microphones using a sound they recorded in common.
-- **Cut between cameras.** Switch angles or show two cameras side by side
-  while the conversation continues across cuts.
-- **Mix an episode.** Mute idle microphones, add a cold open and lower
-  background music under dialogue.
-- **Review changes.** Preview a range, undo a revision or trace an exported
-  frame back to its source.
-
-## Get started
-
-Clive is in development. Build the `clive-studio` CLI from the repository
-root after installing the [build prerequisites](docs/build.md).
+From the repository root, run
 
 ```sh
 scripts/build-media
@@ -30,6 +21,8 @@ cargo build --release --locked
 export PATH="$PWD/target/release:$PATH"
 clive-studio doctor
 ```
+
+## Try it
 
 With a trusted recording at `media/left.mp4`, inspect its streams and
 extract a frame at 1.5 seconds to `work/left.png`.
@@ -40,21 +33,6 @@ clive-studio media work probe left.mp4
 clive-studio media work frame left.mp4 1500 640 left.png
 ```
 
-Run `clive-studio --help` for the command list. Commands return JSON on
-stdout and report errors as JSON on stderr.
+Run `clive-studio --help` for the full command list.
 
-## Guides
-
-- [Make a multicamera cut](docs/multicamera.md)
-- [Make an audio master](docs/audio.md)
-- [Assemble an episode](docs/episode.md)
-- [Choose an export format](docs/export.md)
-
-See [all documentation](docs/README.md) for workspace setup, supported
-formats, analysis tools and render verification.
-
-## Contributing
-
-See [Contributing](CONTRIBUTING.md) for setup and tests and
-[Security](SECURITY.md) for private vulnerability reporting.
-Clive is licensed under [Apache-2.0](LICENSE).
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
