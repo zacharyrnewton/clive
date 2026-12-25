@@ -181,7 +181,7 @@ impl Media {
         }
         let before = stamp(&source)?;
         let version = match track {
-            Track::Video => "scan-v5",
+            Track::Video => "scan-v8",
             Track::Audio { .. } => "scan-v6",
         };
         let key = serde_json::to_vec(&(version, &before, track, range))?;
@@ -225,7 +225,29 @@ impl Media {
         Ok(report)
     }
 
-    fn scan_input(&self, source: File, meta: &Value, range: Scan, audio: bool) -> Command {
+    pub(crate) fn video_inspection(
+        &self,
+        source: File,
+        meta: &Value,
+        start_ms: u64,
+    ) -> Result<(Command, String)> {
+        let origin = crate::origin_us(meta)?;
+        let start = i64::try_from(start_ms)?
+            .checked_mul(1000)
+            .ok_or("invalid frame time")?;
+        let format = meta["format"]["format_name"].as_str();
+        let seek = if start_ms < 2000 || matches!(format, Some("mpegts" | "mpeg" | "ogg")) {
+            0
+        } else {
+            start_ms - 1000
+        };
+        let mut cmd = Self::decode_input(self.decoder(source), seek, true);
+        cmd.arg("-copyts");
+        let trim = format!("settb=1/1000000,setpts=PTS-({origin}),trim=start_pts={start}");
+        Ok((cmd, trim))
+    }
+
+    fn audio_scan_input(&self, source: File, meta: &Value, start_ms: u64) -> Command {
         let format = meta["format"]["format_name"].as_str();
         let origin = seconds(&meta["format"]["start_time"]).unwrap_or_default();
         if matches!(format, Some("mpegts" | "mpeg" | "ogg")) {
@@ -239,22 +261,18 @@ impl Media {
             ]);
             return cmd;
         }
-        let lead = if audio {
-            crate::audio_preroll_s(meta)
-        } else {
-            1
-        };
-        let mut seek = range.start_ms.saturating_sub(u64::from(lead) * 1000);
+        let lead = crate::audio_preroll_s(meta);
+        let mut seek = start_ms.saturating_sub(u64::from(lead) * 1000);
         let before_picture = meta["streams"].as_array().is_some_and(|streams| {
             streams.iter().any(|s| {
                 s["codec_type"] == "video"
                     && seconds(&s["start_time"]).is_some_and(|t| t - origin > seek as f64 / 1000.)
             })
         });
-        if audio && (format == Some("matroska,webm") || before_picture) {
+        if format == Some("matroska,webm") || before_picture {
             seek = 0;
         }
-        let mut cmd = self.decode_input(source, seek, !audio);
+        let mut cmd = self.decode(source, seek);
         cmd.args(["-copyts", "-start_at_zero"]);
         cmd
     }
@@ -271,7 +289,8 @@ impl Media {
         let start = range.start_ms * 1000;
         let end = range.end_ms * 1000;
         let step = range.step_ms * 1000;
-        let mut filters = format!("settb=1/1000000,trim=start_pts={start}:end_pts={end}");
+        let (mut cmd, trim) = self.video_inspection(source, &meta, range.start_ms)?;
+        let mut filters = format!("{trim}:end_pts={end}");
         if step > 0 {
             let invalid_timestamp = end + step;
             filters += &format!(",setpts='if(lt(PTS,PREV_INPTS),{invalid_timestamp},PTS)'");
@@ -282,7 +301,6 @@ impl Media {
         filters += &format!(
             ",scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease:flags=area{matrix},format=rgb24,pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2"
         );
-        let mut cmd = self.scan_input(source, &meta, range, false);
         cmd.args([
             "-map",
             "0:v:0",
@@ -360,7 +378,7 @@ impl Media {
             }
         }
         let window = range.step_ms * 48;
-        let mut cmd = self.scan_input(source, &meta, range, true);
+        let mut cmd = self.audio_scan_input(source, &meta, range.start_ms);
         cmd.args([
             "-map",
             "0:a:0",

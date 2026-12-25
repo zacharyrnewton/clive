@@ -34,6 +34,7 @@ struct VideoInput {
     origin_us: i64,
     origin_fraction_us: [i128; 2],
     decoder_start_us: i64,
+    linear: bool,
 }
 
 fn origin_us(meta: &Value) -> Result<i64> {
@@ -43,6 +44,13 @@ fn origin_us(meta: &Value) -> Result<i64> {
         .filter(|(_, fraction)| fraction.len() == 6 && fraction.bytes().all(|b| b.is_ascii_digit()))
         .ok_or("expected container start in seconds with six decimal places")?;
     Ok(format!("{seconds}{micros}").parse()?)
+}
+
+fn video_stream(meta: &Value) -> Result<&Value> {
+    meta["streams"]
+        .as_array()
+        .and_then(|streams| streams.iter().find(|s| s["codec_type"] == "video"))
+        .ok_or_else(|| "missing video stream".into())
 }
 
 fn stream_start_us(stream: &Value, origin: i64) -> Result<i64> {
@@ -286,7 +294,7 @@ impl Media {
     }
 
     fn decode(&self, source: File, start_ms: u64) -> Command {
-        self.decode_input(source, start_ms, false)
+        Self::decode_input(self.decoder(source), start_ms, false)
     }
 
     fn decoder(&self, source: File) -> Command {
@@ -307,8 +315,13 @@ impl Media {
         cmd
     }
 
-    fn decode_input(&self, source: File, start_ms: u64, keep_preroll: bool) -> Command {
+    fn grid_decoder(&self, source: File, start_ms: u64) -> Command {
         let mut cmd = self.decoder(source);
+        cmd.args(["-reinit_filter:v:0", "0"]);
+        Self::decode_input(cmd, start_ms, true)
+    }
+
+    fn decode_input(mut cmd: Command, start_ms: u64, keep_preroll: bool) -> Command {
         if start_ms > 0 {
             cmd.args(["-ss", &format!("{start_ms}ms")]);
             if keep_preroll {
@@ -336,7 +349,7 @@ impl Media {
             "format=duration,start_time,size,format_name:format_tags=CLIVE_RANGE:",
             "stream=index,codec_type,codec_name,bit_rate,width,height,pix_fmt,start_time,start_pts,duration,",
             "time_base,r_frame_rate,avg_frame_rate,sample_rate,channels,nb_frames,duration_ts,bits_per_sample,bits_per_raw_sample,",
-            "color_space,color_range,color_transfer,color_primaries,sample_aspect_ratio,field_order"
+            "color_space,color_range,color_transfer,color_primaries,sample_aspect_ratio,field_order:stream_side_data=rotation"
         );
         let data = run(self.tool("ffprobe").stdin(source).args([
             "-v",
@@ -363,14 +376,16 @@ impl Media {
         if !(16..=4096).contains(&width) {
             return Err("frame width must be 16..4096".into());
         }
-        let matrix = self.input_matrix(&mut source, None)?;
-        let bytes = run(self.decode(source, start_ms).args([
+        let meta = self.probe_and_rewind(&mut source)?;
+        let matrix = Self::picture_matrix(&meta, None)?;
+        let (mut cmd, trim) = self.video_inspection(source, &meta, start_ms)?;
+        let bytes = run(cmd.args([
             "-map",
             "0:v:0",
             "-frames:v",
             "1",
             "-vf",
-            &format!("scale={width}:-2{matrix}"),
+            &format!("{trim},scale={width}:-2{matrix}"),
             "-c:v",
             "png",
             "-f",
@@ -384,10 +399,6 @@ impl Media {
         Ok(())
     }
 
-    fn input_matrix(&self, source: &mut File, camera: Option<&str>) -> Result<&'static str> {
-        Self::picture_matrix(&self.probe_and_rewind(source)?, camera)
-    }
-
     fn probe_and_rewind(&self, source: &mut File) -> Result<Value> {
         let meta = self.probe(source.try_clone()?)?;
         source.rewind()?;
@@ -395,10 +406,7 @@ impl Media {
     }
 
     fn picture_matrix(meta: &Value, camera: Option<&str>) -> Result<&'static str> {
-        let video = meta["streams"]
-            .as_array()
-            .and_then(|streams| streams.iter().find(|s| s["codec_type"] == "video"))
-            .ok_or("missing video stream")?;
+        let video = video_stream(meta)?;
         if let Some(id) = camera {
             project::check_picture(video, id)?;
         }
@@ -474,19 +482,23 @@ impl Media {
     }
 
     fn video_input(&self, source: &mut File, camera: &str) -> Result<VideoInput> {
-        let meta = self.probe_and_rewind(source)?;
+        Self::video_metadata(&self.probe_and_rewind(source)?, camera)
+    }
+
+    fn video_metadata(meta: &Value, id: &str) -> Result<VideoInput> {
         let streams = meta["streams"].as_array().ok_or("missing streams")?;
-        let video = streams
-            .iter()
-            .find(|s| s["codec_type"] == "video")
-            .ok_or("missing video stream")?;
-        let origin_us = origin_us(&meta)?;
+        let video = video_stream(meta)?;
+        let origin_us = origin_us(meta)?;
         Ok(VideoInput {
             time_base: time_base(video).ok_or("invalid video time base")?,
-            decoder_start_us: decoder_start_us(&meta, video, origin_us)?,
+            decoder_start_us: decoder_start_us(meta, video, origin_us)?,
+            linear: matches!(
+                meta["format"]["format_name"].as_str(),
+                Some("mpegts" | "mpeg")
+            ),
             origin_us,
             origin_fraction_us: origin_fraction_us(streams, origin_us),
-            matrix: Self::picture_matrix(&meta, Some(camera))?,
+            matrix: Self::picture_matrix(meta, Some(id))?,
         })
     }
 

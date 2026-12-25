@@ -64,8 +64,9 @@ impl Media {
                 } else {
                     let index = view.range.first + (frame - at);
                     let origin = view.origin(edit, id)?;
-                    let (start, filters) = input.selection(edit.rate, origin, run.0, index - run.0);
-                    let data = crate::run(self.decode_input(file, start, true).args([
+                    let (start, filters) =
+                        input.selection(edit.rate, origin as i64, run.0, index - run.0);
+                    let data = crate::run(self.grid_decoder(file, start).args([
                         "-map",
                         "0:v:0",
                         "-vf",

@@ -451,14 +451,30 @@ fn gcd(mut a: i128, mut b: i128) -> i128 {
 }
 
 impl crate::VideoInput {
-    fn selection(self, rate: [u64; 2], origin_ms: u64, first: u64, skip: u64) -> (u64, String) {
+    pub(crate) fn selection(
+        self,
+        rate: [u64; 2],
+        origin_ms: i64,
+        first: u64,
+        skip: u64,
+    ) -> (u64, String) {
         let [n, d] = rate;
         let (seek_ms, trim) = camera_seek(first, rate);
-        let (start, shift) = self.seek(origin_ms + seek_ms, rate);
+        let lead = 1000_u64.saturating_sub(trim * 1000 * d / n);
+        let anchor = origin_ms + seek_ms as i64;
+        let seek = anchor.saturating_sub(lead as i64);
+        let start = if self.linear || seek < 1000 {
+            0
+        } else {
+            seek as u64
+        };
+        let (shift, duration) = self.shift(anchor, start, d);
         let trim = trim + skip;
         (
             start,
-            format!("{shift}fps={n}/{d}:start_time=0,trim=start_frame={trim},setpts=PTS-STARTPTS"),
+            format!(
+                "{shift}fps={n}/{duration}:start_time=0,trim=start_frame={trim},setpts=PTS-STARTPTS"
+            ),
         )
     }
 
@@ -470,27 +486,33 @@ impl crate::VideoInput {
         crate::nearest_tick(decoded * den, tick) * tick
     }
 
-    fn seek(self, start_ms: u64, rate: [u64; 2]) -> (u64, String) {
-        let [num, den] = self.time_base.map(i128::from);
-        let tick = num * 1_000_000;
-        let [n, d] = rate.map(i128::from);
+    fn shift(self, start_ms: i64, seek_ms: u64, duration: u64) -> (String, u64) {
+        let den = i128::from(self.time_base[1]);
         let shift = (i128::from(self.origin_us) + i128::from(start_ms) * 1000) * den;
-        let seek_ms = if num * n >= den * d && crate::nearest_tick(shift, tick) * tick > shift {
-            start_ms.saturating_sub(((1000 * num + den - 1) / den) as u64)
-        } else {
-            start_ms
-        };
         let rounded = self.decoder_shift(seek_ms);
         let [fraction, scale] = self.origin_fraction_us;
         let error = (rounded - shift) * scale - fraction * den;
         let units = 1_000_000 * scale;
         let divisor = gcd(error.abs(), units);
-        let hz = den * (units / divisor);
-        if error == 0 || hz > i128::from(i32::MAX) {
-            return (start_ms, String::new());
-        }
+        let factor = units / divisor;
+        let hz = den * factor;
+        const MAX_SOURCE_SECONDS: i128 = 2 * 24 * 60 * 60 + 1;
         let correction = error / divisor;
-        (seek_ms, format!("settb=1/{hz},setpts=PTS{correction:+},"))
+        if error == 0 {
+            (String::new(), duration)
+        } else if hz <= i128::from(i32::MAX) {
+            (format!("settb=1/{hz},setpts=PTS{correction:+},"), duration)
+        } else if i128::from(duration) * factor <= i128::from(i32::MAX)
+            && hz * MAX_SOURCE_SECONDS <= i128::from(i64::MAX)
+        {
+            (
+                format!("settb=1/{den},setpts=PTS*{factor}{correction:+},"),
+                duration * factor as u64,
+            )
+        } else {
+            let ticks = crate::nearest_tick(error, units);
+            (format!("settb=1/{den},setpts=PTS{ticks:+},"), duration)
+        }
     }
 }
 
@@ -585,7 +607,7 @@ impl Media {
         let center = source.center_pct.unwrap_or(50);
         let matrix = input.matrix;
         let scale = format!(
-            "scale={w}:{h}{matrix}:force_original_aspect_ratio=decrease:force_divisible_by=2:out_color_matrix=bt709:out_range=tv,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p"
+            "scale={w}:{h}{matrix}:eval=frame:force_original_aspect_ratio=decrease:force_divisible_by=2:out_color_matrix=bt709:out_range=tv,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:eval=frame,format=yuv420p"
         );
         let mut camera = Camera {
             decoder: None,
@@ -608,21 +630,19 @@ impl Media {
             }
             camera.pixels = bytes;
         } else {
-            let (start, select) = input.selection(edit.rate, origin_ms, range.first, 0);
+            let (start, select) = input.selection(edit.rate, origin_ms as i64, range.first, 0);
             let filters = format!("{select},{scale}");
-            camera.decoder = Some(Decoder::start(self.decode_input(file, start, true).args(
-                [
-                    "-map",
-                    "0:v:0",
-                    "-vf",
-                    &filters,
-                    "-frames:v",
-                    &(range.end - range.first).to_string(),
-                    "-f",
-                    "rawvideo",
-                    "pipe:1",
-                ],
-            ))?);
+            camera.decoder = Some(Decoder::start(self.grid_decoder(file, start).args([
+                "-map",
+                "0:v:0",
+                "-vf",
+                &filters,
+                "-frames:v",
+                &(range.end - range.first).to_string(),
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ]))?);
         }
         Ok(camera)
     }
@@ -1366,9 +1386,10 @@ mod tests {
                 time_base: [1, 60_000],
                 origin_us,
                 decoder_start_us: origin_us,
+                linear: false,
                 origin_fraction_us: crate::origin_fraction_us(&streams, origin_us),
             };
-            assert_eq!(input.seek(1000, [30, 1]), (1000, String::new()));
+            assert_eq!(input.shift(1000, 1000, 1), (String::new(), 1));
         }
     }
 }

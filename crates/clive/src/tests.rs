@@ -2054,3 +2054,148 @@ fn range_assembly_copies_packets_and_matches_continuous_picture_and_audio() -> R
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires scripts/build-media"]
+fn cuts_and_video_comparison_measure_independent_frame_ranges() -> Result<()> {
+    let media = Media::bundled()?;
+    let temp = Scratch::new();
+    let dir = Directory::open(&temp.0)?;
+    for (file, frames, fps) in [
+        ("a.y4m", 100, "30000:1001"),
+        ("b.y4m", 132, "30:1"),
+        ("delayed.y4m", 132, "30:1"),
+        ("ref.y4m", 100, "30000:1001"),
+        ("rapid.y4m", 20, "30000:1001"),
+        ("insert.y4m", 100, "30000:1001"),
+    ] {
+        dir.create(file, |mut out| {
+            writeln!(out, "YUV4MPEG2 W64 H64 F{fps} Ip A1:1 C420jpeg")?;
+            for at in 0..frames {
+                let (frame, chroma) = match file {
+                    "a.y4m" => (at, 60),
+                    "insert.y4m" => (at, if at == 50 { 80 } else { 60 }),
+                    "b.y4m" => (at - 32, 196),
+                    "delayed.y4m" => (at - 34, 196),
+                    "rapid.y4m" => match at {
+                        4 => (4, 128),
+                        12 | 14 => (0, 60),
+                        13 => (0, 196),
+                        _ => (0, 128),
+                    },
+                    _ => match at {
+                        0..17 | 41 => (at, 60),
+                        17..41 | 42..59 => (at, 196),
+                        59..79 => (0, 128),
+                        79 => (4, 72),
+                        _ => (at, 16),
+                    },
+                };
+                let mut pixels = [chroma; 64 * 64 * 3 / 2];
+                for (i, y) in pixels[..64 * 64].iter_mut().enumerate() {
+                    *y = if (i as i32 + 8 * frame) & 32 == 0 {
+                        32
+                    } else {
+                        224
+                    };
+                }
+                writeln!(out, "FRAME")?;
+                out.write_all(&pixels)?;
+            }
+            Ok(())
+        })?;
+    }
+    let rate = [30000, 1001];
+    let report = media.cuts(&dir, "ref.y4m", rate)?;
+    let cuts = report["cuts"].as_array().unwrap();
+    assert_eq!(report["start_frame"], 0);
+    assert_eq!(report["end_frame"], 100);
+    let boundaries = |rows: &[Value]| {
+        rows.iter()
+            .map(|row| row["frame"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(boundaries(cuts), [17, 41, 42, 59, 79, 80]);
+    assert_eq!(cuts[3]["at_ms"], 1969);
+    assert_eq!(cuts[3]["inspect_ms"], 1968);
+
+    let double = [60000, 1001];
+    let motion = media.cuts(&dir, "a.y4m", double)?;
+    assert_eq!(motion["cuts"], json!([]));
+    let rapid = media.cuts(&dir, "rapid.y4m", double)?;
+    let jumps = rapid["cuts"].as_array().unwrap();
+    assert_eq!(boundaries(jumps), [8, 10, 24, 26, 28, 30]);
+    assert!((40.0..50.0).contains(&jumps[3]["score"].as_f64().unwrap()));
+
+    let sources = [("a", ("a.y4m", 0)), ("b", ("b.y4m", 1050))].into();
+    let ranges = [[0, 17], [17, 41], [41, 42], [43, 59]];
+    let result = media.compare_video(&dir, "ref.y4m", rate, &sources, &ranges)?;
+    let rows = result["ranges"].as_array().unwrap();
+    assert_eq!(rows.len(), ranges.len());
+    for ((row, [start, end]), id) in rows.iter().zip(ranges).zip(["a", "b", "a", "b"]) {
+        assert_eq!(row["start_frame"], start);
+        assert_eq!(row["end_frame"], end);
+        for source in sources.keys() {
+            assert_eq!(row["scores"][*source]["frames"], end - start);
+        }
+        assert_eq!(row["scores"][id]["mean_error"], 0.);
+    }
+    let insert = media.compare_video(&dir, "insert.y4m", rate, &sources, &[[40, 80]])?;
+    let a = &insert["ranges"][0]["scores"]["a"];
+    assert_eq!(a["max_error_frame"], 50);
+    assert!(a["max_error"].as_f64().unwrap() > 5.);
+    assert!((0.1..0.5).contains(&a["mean_error"].as_f64().unwrap()));
+    let offsets = [
+        ("early", ("a.y4m", 17)),
+        ("late", ("b.y4m", -1018)),
+        ("absent", ("a.y4m", -4000)),
+    ]
+    .into();
+    let motion = media.compare_video(&dir, "a.y4m", [60000, 1001], &offsets, &[])?;
+    let scores = &motion["ranges"][0]["scores"];
+    assert_eq!(scores["early"]["end_frame"], 199);
+    assert_eq!(scores["late"]["start_frame"], 61);
+    assert_eq!(scores["late"]["frames"], 139);
+    assert_eq!(scores["absent"]["frames"], 0);
+    assert!(scores["absent"]["mean_error"].is_null());
+
+    let delayed = [("b", ("b.y4m", -50))].into();
+    let aligned = media.compare_video(&dir, "delayed.y4m", [30, 1], &delayed, &[])?;
+    let b = &aligned["ranges"][0]["scores"]["b"];
+    assert_eq!(b["start_frame"], 2);
+    assert_eq!(b["frames"], 130);
+    assert_eq!(b["mean_error"], 0.);
+    for invalid in [vec![[0, 5], [4, 10]], vec![[10, 10]], vec![[99, 101]]] {
+        assert!(
+            media
+                .compare_video(&dir, "ref.y4m", rate, &sources, &invalid)
+                .is_err()
+        );
+    }
+
+    dir.create("held.webm", |out| {
+        let status = media
+            .decode(dir.read("ref.y4m")?, 0)
+            .args([
+                "-vf",
+                "trim=end_frame=40,setpts='PTS+30*gte(N,17)'",
+                "-fps_mode",
+                "passthrough",
+                "-c:v",
+                "libvpx-vp9",
+                "-f",
+                "webm",
+                "fd:",
+            ])
+            .stdout(out)
+            .status()?;
+        assert!(status.success());
+        Ok(())
+    })?;
+    let held = media.cuts(&dir, "held.webm", rate)?;
+    assert_eq!(held["cuts"].as_array().unwrap().len(), 1);
+    assert_eq!(held["cuts"][0]["frame"], 47);
+    assert_eq!(held["cuts"][0]["at_ms"], 1568);
+    assert_eq!(held["end_frame"], 70);
+    Ok(())
+}
