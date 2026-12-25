@@ -99,6 +99,7 @@ impl Stream {
                 return Err(format!("reference video starts at frame {first}").into());
             }
             if from.is_none()
+                && input.origin_us == 0
                 && !input.linear
                 && !(meta["format"]["format_name"] == "ivf" && video["duration_ts"] == u32::MAX)
                 && let Some(ticks) = video["duration_ts"].as_u64()
@@ -231,7 +232,9 @@ impl Media {
             let cut = change >= CUT_ERROR
                 && (2 * change > 5 * before.max(after) || color_jump(&previous, &current));
             let jump = change.min(after);
-            let insert = jump >= CUT_ERROR && jump > 2 * before.max(following);
+            let insert = jump >= CUT_ERROR
+                && jump > 2 * before.max(following)
+                && (video.decoder.is_some() || distance(&previous, &next, CUT_PIXEL_LIMIT) < jump);
             if cut || insert || returning {
                 if cuts.len() == 10_000 {
                     return Err(format!("cut limit of 10000 exceeded at frame {at}").into());
