@@ -499,7 +499,7 @@ impl Media {
             decoder_start_us: decoder_start_us(meta, video, origin_us)?,
             linear: matches!(
                 meta["format"]["format_name"].as_str(),
-                Some("mpegts" | "mpeg" | "ogg")
+                Some("mpegts" | "mpeg")
             ),
             origin_us,
             origin_fraction_us: origin_fraction_us(streams, origin_us),

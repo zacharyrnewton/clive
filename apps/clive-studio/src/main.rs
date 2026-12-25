@@ -268,13 +268,13 @@ fn execute(args: &[String]) -> Result<Value> {
             );
         }
         ("compare", [a, b, radius, center @ ..]) if center.len() <= 1 => {
-            let center = center.first().map_or(Ok(0), |v| v.parse())?;
             let reference = match src.read_media(a) {
                 Err(e) if a == "video" => return Err(format!(
                     "cannot open audio reference video: {e}. For pictures use compare video REFERENCE NUM/DEN ID FILE OFFSET_MS"
                 ).into()),
                 file => file?,
             };
+            let center = center.first().map_or(Ok(0), |v| v.parse())?;
             let other = match src.read_media(b) {
                 Err(_) if b == "--windows" => return Err(USAGE.into()),
                 file => file?,

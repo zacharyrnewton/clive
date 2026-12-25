@@ -332,9 +332,15 @@ clive-studio media work compare video reference.webm 30000/1001 \
 
 Choose a rate from 1 to 120 fps, usually the file's frame rate from
 `probe`. Both commands use the renderer's frame grid starting at file time
-zero. A delayed track can start after frame zero. Held pictures keep
-their duration. Changing rates can drop or repeat frames. All frame
-ranges include the first frame and exclude the end.
+zero. All ranges include the first frame and exclude the end. Held
+pictures keep their duration. Changing rates can drop or repeat frames.
+
+Both reports count frames on the output grid. Coverage starts at the
+track's reported start, rounded to that grid after any offset. If the
+first decoded timestamp comes later, the renderer can repeat the first
+picture to fill the gap. Those repeats count toward coverage. For example,
+an H.264 AVI can report a start at zero with its first picture at 67 ms.
+Use `scan video` to check the original timestamps.
 
 ### Read a cut report
 
@@ -378,16 +384,22 @@ Clive decodes the ranges in one pass, including any gaps. Each row in
   ratio with padding. Crops, overlays, compression and different color
   tags can change the scores. Inspect similar angles by eye.
 
-Use square-pixel SDR video. Analysis covers the first two hours of the
-reference clock, up to 10,000 cuts or ranges and eight sources with
-unique IDs of 1–128 bytes and offsets within two hours of zero. The CLI
-reserves `--range` as an option. If rotated footage changes size or pixel
-format midstream, use a copy with a fixed size and format.
+### Video analysis limits
 
-MPEG-TS, MPEG-PS and Ogg decode from the beginning for each seek. Many
-switches late in a long recording can make rendering slow. For faster
-seeks, remux a copy into MP4 or MKV without re-encoding if the codecs
-allow it. Check offsets again before editing.
+- `cuts` and whole-video comparisons reject video extending beyond two
+  hours on the reference clock. Split longer recordings before detecting
+  cuts. With `compare video`, you can use `--range` within the first two
+  hours of a longer reference.
+- Use up to 10,000 cuts or ranges and eight sources with unique IDs of
+  1–128 bytes and offsets within two hours of zero. The CLI reserves
+  `--range` as an option.
+- Use square-pixel SDR video. If rotated footage changes size or pixel
+  format midstream, use a copy with a fixed size and format.
+- MPEG-TS and MPEG-PS decode from the beginning for each seek. Many
+  switches late in a long recording can make rendering slow. For faster
+  seeks, remux a copy into MP4 or MKV without re-encoding if the codecs
+  allow it. Check offsets again before editing. For Ogg, `frame` and
+  `scan` decode from the beginning, while rendering and comparison seek.
 
 When building an edit, check that each camera covers the entire program
 even if it appears only briefly. Moving `start_ms` shifts the frame grid.

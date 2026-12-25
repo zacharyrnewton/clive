@@ -92,6 +92,9 @@ impl Stream {
             if first >= limit {
                 return Err(TOO_LONG.into());
             }
+            if from.is_some_and(|frame| frame < first) {
+                return Err(format!("reference video starts at frame {first}").into());
+            }
             if from.is_none()
                 && !input.linear
                 && !(meta["format"]["format_name"] == "ivf" && video["duration_ts"] == u32::MAX)
@@ -238,6 +241,7 @@ impl Media {
 
     /// Compare synchronized pictures in half-open reference frame ranges.
     /// An empty range list uses the whole video. Positive offsets read later in a source.
+    /// Coverage counts output grid frames, including pictures repeated by the renderer.
     pub fn compare_video(
         &self,
         dir: &Directory,
@@ -276,9 +280,6 @@ impl Media {
             from,
             None,
         )?;
-        if from.is_some_and(|frame| frame < video.first) {
-            return Err(format!("reference video starts at frame {}", video.first).into());
-        }
         let end = ranges.last().map_or(limit, |r| r[1]);
         let mut inputs = BTreeMap::new();
         let mut streams = Vec::new();
