@@ -3,7 +3,7 @@ mod trace;
 pub(crate) use trace::timestamp;
 
 use crate::{
-    Directory, Edit, GainPoint, Gate, MasterLimiter, Media, Project, Result,
+    AudioClock, Directory, Edit, GainPoint, Gate, MasterLimiter, Media, Project, Result,
     assembly::{Assembly, Layer, Picture},
     project::Originals,
 };
@@ -192,8 +192,8 @@ impl Camera {
     }
 }
 
-enum AudioInput {
-    Dialogue(BTreeMap<String, File>),
+enum AudioInput<'a> {
+    Dialogue(&'a Originals<'a>),
     Story { stream: UnixStream, start: u64 },
 }
 
@@ -226,16 +226,6 @@ impl View<'_> {
             && self.range.first == end
             && (self.left == id || self.right == Some(id))
     }
-}
-
-fn selection(rate: [u64; 2], first: u64, skip: u64) -> (u64, String) {
-    let [n, d] = rate;
-    let (seek_ms, trim) = camera_seek(first, rate);
-    let trim = trim + skip;
-    (
-        seek_ms,
-        format!("fps={n}/{d}:start_time=0,trim=start_frame={trim},setpts=PTS-STARTPTS"),
-    )
 }
 
 fn views<'a>(
@@ -377,12 +367,59 @@ fn audio_inputs<'a>(
     Ok((peak, required, program))
 }
 
-pub(crate) fn camera_seek(first: u64, [n, d]: [u64; 2]) -> (u64, u64) {
-    let (mut a, mut b) = (n, 1000 * d);
+fn gcd(mut a: i128, mut b: i128) -> i128 {
     while b != 0 {
         (a, b) = (b, a % b);
     }
-    let stride = n / a;
+    a
+}
+
+impl crate::VideoInput {
+    fn selection(self, rate: [u64; 2], origin_ms: u64, first: u64, skip: u64) -> (u64, String) {
+        let [n, d] = rate;
+        let (seek_ms, trim) = camera_seek(first, rate);
+        let (start, shift) = self.seek(origin_ms + seek_ms, rate);
+        let trim = trim + skip;
+        (
+            start,
+            format!("{shift}fps={n}/{d}:start_time=0,trim=start_frame={trim},setpts=PTS-STARTPTS"),
+        )
+    }
+
+    fn decoder_shift(self, seek_ms: u64) -> i128 {
+        let [num, den] = self.time_base.map(i128::from);
+        let tick = num * 1_000_000;
+        let at = i128::from(self.origin_us) + i128::from(seek_ms) * 1000;
+        let decoded = at.max(i128::from(self.decoder_start_us));
+        crate::nearest_tick(decoded * den, tick) * tick
+    }
+
+    fn seek(self, start_ms: u64, rate: [u64; 2]) -> (u64, String) {
+        let [num, den] = self.time_base.map(i128::from);
+        let tick = num * 1_000_000;
+        let [n, d] = rate.map(i128::from);
+        let shift = (i128::from(self.origin_us) + i128::from(start_ms) * 1000) * den;
+        let seek_ms = if num * n >= den * d && crate::nearest_tick(shift, tick) * tick > shift {
+            start_ms.saturating_sub(((1000 * num + den - 1) / den) as u64)
+        } else {
+            start_ms
+        };
+        let rounded = self.decoder_shift(seek_ms);
+        let [fraction, scale] = self.origin_fraction_us;
+        let error = (rounded - shift) * scale - fraction * den;
+        let units = 1_000_000 * scale;
+        let divisor = gcd(error.abs(), units);
+        let hz = den * (units / divisor);
+        if error == 0 || hz > i128::from(i32::MAX) {
+            return (start_ms, String::new());
+        }
+        let correction = error / divisor;
+        (seek_ms, format!("settb=1/{hz},setpts=PTS{correction:+},"))
+    }
+}
+
+pub(crate) fn camera_seek(first: u64, [n, d]: [u64; 2]) -> (u64, u64) {
+    let stride = n / gcd(n.into(), (1000 * d).into()) as u64;
     let skip = first.saturating_sub(n.div_ceil(d)) / stride * stride;
     (skip * 1000 * d / n, first - skip)
 }
@@ -461,7 +498,7 @@ impl Media {
     fn camera(
         &self,
         file: File,
-        matrix: &str,
+        input: crate::VideoInput,
         id: &str,
         edit: &Edit,
         origin_ms: u64,
@@ -470,6 +507,7 @@ impl Media {
         let source = &edit.sources[id];
         let [w, h] = edit.size;
         let center = source.center_pct.unwrap_or(50);
+        let matrix = input.matrix;
         let scale = format!(
             "scale={w}:{h}{matrix}:force_original_aspect_ratio=decrease:force_divisible_by=2:out_color_matrix=bt709:out_range=tv,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p"
         );
@@ -494,8 +532,7 @@ impl Media {
             }
             camera.pixels = bytes;
         } else {
-            let (seek_ms, select) = selection(edit.rate, range.first, 0);
-            let start = origin_ms + seek_ms;
+            let (start, select) = input.selection(edit.rate, origin_ms, range.first, 0);
             let filters = format!("{select},{scale}");
             camera.decoder = Some(Decoder::start(self.decode_input(file, start, true).args(
                 [
@@ -528,18 +565,41 @@ impl Media {
         cmd
     }
 
+    fn filter_graph(cmd: &mut Command, mappings: Vec<FdMapping>, filters: &str) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if filters.len() >= 128 * 1024 {
+            use nix::sys::memfd::{MFdFlags, memfd_create};
+            let mut graph = File::from(memfd_create("clive-filters", MFdFlags::MFD_CLOEXEC)?);
+            graph.write_all(filters.as_bytes())?;
+            graph.rewind()?;
+            let fd = mappings.len() as i32 + 3;
+            let mut mappings = mappings;
+            mappings.push(FdMapping {
+                parent_fd: graph.into(),
+                child_fd: fd,
+            });
+            cmd.fd_mappings(mappings)?
+                .args(["-/filter_complex", &format!("pipe:{fd}")]);
+            return Ok(());
+        }
+        cmd.fd_mappings(mappings)?
+            .args(["-filter_complex", filters]);
+        Ok(())
+    }
+
     fn dialogue(
         cmd: &mut Command,
-        edit: &Edit,
-        microphones: BTreeMap<String, File>,
+        inputs: &Originals,
         first_input: usize,
+        mappings: &mut Vec<FdMapping>,
     ) -> Result<String> {
-        let mut mappings = vec![];
         let mut filters = String::new();
         let mut labels = String::new();
-        let count = microphones.len();
-        for (id, file) in microphones {
-            let s = &edit.sources[&id];
+        let edit = inputs.edit();
+        let count = inputs.microphones.len();
+        for &id in &inputs.microphones {
+            let file = inputs.open(id)?;
+            let s = &edit.sources[id];
             let gain = s.gain_db.unwrap();
             let index = mappings.len() + first_input;
             let fd = mappings.len() as i32 + 3;
@@ -549,22 +609,13 @@ impl Media {
             });
             cmd.args(["-threads", "2", "-protocol_whitelist", "fd"]);
             let start = s.first_sample(edit);
-            if edit.audio.is_none() {
-                cmd.args(["-ss", &format!("{}ms", start / 48)]);
-            }
+            let clock = inputs.audio_clocks[id];
+            let seek = clock.configure(cmd, if edit.audio.is_none() { start / 48 } else { 0 });
             cmd.args(["-fd", &fd.to_string(), "-i", "fd:"]);
-            filters.push_str(&format!(
-                "[{index}:a:0]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=mono"
-            ));
-            if edit.audio.is_some() {
-                if start < 0 {
-                    filters.push_str(&format!(",adelay={}S", -start));
-                } else {
-                    filters.push_str(&format!(",atrim=start_sample={start},asetpts=PTS-STARTPTS"));
-                }
-                if s.pad_silence {
-                    filters.push_str(&format!(",apad=whole_len={}", edit.uncut_samples()));
-                }
+            let mono = AudioClock::mono_filter(48_000, start - seek * 48, index);
+            filters.push_str(&format!("[{index}:a:0]{mono}"));
+            if s.pad_silence {
+                filters.push_str(&format!(",apad=whole_len={}", edit.uncut_samples()));
             }
             filters.push_str(&format!(",highpass=f=70,volume={gain:.8}dB"));
             if !s.gain_points.is_empty() {
@@ -579,7 +630,6 @@ impl Media {
             ));
             labels.push_str(&format!("[a{index}]"));
         }
-        cmd.fd_mappings(mappings)?;
         filters.push_str(&format!(
             "{labels}amix=inputs={count}:normalize=0:duration=shortest"
         ));
@@ -589,7 +639,7 @@ impl Media {
     fn encoder(
         &self,
         project: &Project,
-        audio: AudioInput,
+        audio: AudioInput<'_>,
         range: &Range,
         export: Export,
         total: u64,
@@ -628,16 +678,17 @@ impl Media {
         };
 
         let mut origin = 0;
+        let mut mappings = vec![];
         let mut filters = match audio {
-            AudioInput::Dialogue(files) => {
-                Self::dialogue(&mut cmd, edit, files, usize::from(!wav))?
+            AudioInput::Dialogue(inputs) => {
+                Self::dialogue(&mut cmd, inputs, usize::from(!wav), &mut mappings)?
             }
             AudioInput::Story { stream, start } => {
                 origin = start;
-                cmd.fd_mappings(vec![FdMapping {
+                mappings.push(FdMapping {
                     parent_fd: stream.into(),
                     child_fd: 3,
-                }])?;
+                });
                 cmd.args(["-f", "f32le", "-ar", "48000", "-ac", "1", "-i", "pipe:3"]);
                 format!("[{}:a:0]aformat=channel_layouts=mono", usize::from(!wav))
             }
@@ -677,9 +728,8 @@ impl Media {
         ];
         let preset = match export {
             Export::Assemble(..) => {
+                Self::filter_graph(&mut cmd, mappings, &filters)?;
                 cmd.args([
-                    "-filter_complex",
-                    &filters,
                     "-map",
                     "0:v:0",
                     "-map",
@@ -710,9 +760,8 @@ impl Media {
         }
         let (speed, quality) = match preset {
             Preset::Wav => {
+                Self::filter_graph(&mut cmd, mappings, &filters)?;
                 cmd.args([
-                    "-filter_complex",
-                    &filters,
                     "-map",
                     "[mix]",
                     "-map_metadata",
@@ -743,9 +792,8 @@ impl Media {
             filters.push_str(",scale=640:-2");
         }
         filters.push_str("[picture]");
+        Self::filter_graph(&mut cmd, mappings, &filters)?;
         cmd.args([
-            "-filter_complex",
-            &filters,
             "-map",
             "[picture]",
             "-map",
@@ -779,7 +827,9 @@ impl Media {
 
     fn layer(&self, inputs: &Originals, layer: &Layer, skip: u64) -> Result<Decoder> {
         let mut cmd = self.encode_command();
+        let mut mappings = vec![];
         let mut filters = if let Some(id) = layer.source {
+            inputs.audio_clocks[id].configure(&mut cmd, 0);
             cmd.stdin(inputs.open(id)?).args([
                 "-threads",
                 "2",
@@ -788,9 +838,9 @@ impl Media {
                 "-i",
                 "fd:",
             ]);
-            "[0:a:0]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=mono".to_string()
+            format!("[0:a:0]{}", AudioClock::mono_filter(48_000, 0, 0))
         } else {
-            let mut chain = Self::dialogue(&mut cmd, inputs.edit(), inputs.microphones()?, 0)?;
+            let mut chain = Self::dialogue(&mut cmd, inputs, 0, &mut mappings)?;
             splice(inputs.edit(), &mut chain);
             chain
         };
@@ -822,15 +872,8 @@ impl Media {
             filters.push_str(&format!(",atrim=start_sample={skip}"));
         }
         filters.push_str("[clip]");
-        Decoder::start(cmd.args([
-            "-filter_complex",
-            &filters,
-            "-map",
-            "[clip]",
-            "-f",
-            "f32le",
-            "pipe:1",
-        ]))
+        Self::filter_graph(&mut cmd, mappings, &filters)?;
+        Decoder::start(cmd.args(["-map", "[clip]", "-f", "f32le", "pipe:1"]))
     }
 
     fn soundtrack(
@@ -886,7 +929,7 @@ impl Media {
         let edit = inputs.edit();
         let [w, h] = edit.size;
         let mut pair = Vec::new();
-        let mut matrices = BTreeMap::new();
+        let mut video_inputs = BTreeMap::new();
         let mut cameras = BTreeMap::new();
         while let Some(view) = views.next() {
             for id in std::iter::once(view.left).chain(view.right) {
@@ -894,10 +937,10 @@ impl Media {
                     continue;
                 }
                 let mut file = inputs.open(id)?;
-                let matrix = match matrices.entry(id) {
+                let input = match video_inputs.entry(id) {
                     std::collections::btree_map::Entry::Occupied(e) => *e.get(),
                     std::collections::btree_map::Entry::Vacant(e) => {
-                        *e.insert(self.input_matrix(&mut file, Some(id))?)
+                        *e.insert(self.video_input(&mut file, id)?)
                     }
                 };
                 let origin = view.origin(edit, id)?;
@@ -908,7 +951,7 @@ impl Media {
                     }
                     run.end = next.range.end;
                 }
-                let camera = self.camera(file, matrix, id, edit, origin, &run)?;
+                let camera = self.camera(file, input, id, edit, origin, &run)?;
                 cameras.insert(id, (run.end, camera));
             }
             for _ in view.range.first..view.range.end {
@@ -993,7 +1036,7 @@ impl Media {
             return Err("invalid output range".into());
         }
         let clock = |n| if wav { n } else { edit.samples(n) };
-        let inputs = project.originals(src, preview);
+        let mut inputs = project.originals(src, preview);
         let range = Range { first, end };
         const LIMITER_PREROLL: u64 = 48_000;
         const LIMITER_LOOKAHEAD: u64 = 240;
@@ -1011,6 +1054,11 @@ impl Media {
         let (peak_audio, mut required, uses_program) =
             audio_inputs(plan.as_ref(), &inputs.microphones, mix, part_count)?;
         self.check_bundle(uses_program && edit.sources.values().any(|s| s.gate.is_some()))?;
+        for &id in &required {
+            inputs
+                .audio_clocks
+                .insert(id, Self::audio_clock(&self.probe(inputs.open(id)?)?)?);
+        }
         let ranges = match export {
             Export::Render(..) => Vec::new(),
             Export::Assemble(work, parts) => self.open_ranges(project, work, parts, frames)?,
@@ -1034,7 +1082,9 @@ impl Media {
             peak_picture = peak_picture.max(1 + usize::from(view.right.is_some()));
         }
         for &id in &required {
-            inputs.open(id)?;
+            if !inputs.audio_clocks.contains_key(id) {
+                inputs.open(id)?;
+            }
         }
         let (audio, writer) = if let Some(ref plan) = plan {
             let (reader, writer) = UnixStream::pair()?;
@@ -1046,7 +1096,7 @@ impl Media {
                 Some((plan, writer)),
             )
         } else {
-            (AudioInput::Dialogue(inputs.microphones()?), None)
+            (AudioInput::Dialogue(&inputs), None)
         };
         let mut child = self
             .encoder(project, audio, &range, export, samples)?
@@ -1136,11 +1186,23 @@ impl Media {
     }
 }
 
-impl Originals<'_> {
-    fn microphones(&self) -> Result<BTreeMap<String, File>> {
-        self.microphones
-            .iter()
-            .map(|&key| Ok((key.to_owned(), self.open(key)?)))
-            .collect()
+#[cfg(test)]
+mod tests {
+    use crate::VideoInput;
+    use serde_json::json;
+
+    #[test]
+    fn half_rate_ties_survive_rounding_of_video_and_audio_origins() {
+        for (time_base, pts, origin_us) in [("1/60000", 2002, 33_367), ("1/48000", 3200, 66_667)] {
+            let streams = [json!({"time_base":time_base, "start_pts":pts})];
+            let input = VideoInput {
+                matrix: "",
+                time_base: [1, 60_000],
+                origin_us,
+                decoder_start_us: origin_us,
+                origin_fraction_us: crate::origin_fraction_us(&streams, origin_us),
+            };
+            assert_eq!(input.seek(1000, [30, 1]), (1000, String::new()));
+        }
     }
 }

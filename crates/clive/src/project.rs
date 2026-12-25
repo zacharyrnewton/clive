@@ -58,9 +58,12 @@ pub struct AudioTimeline {
 pub struct Source {
     /// Slash-separated path relative to the media directory.
     pub file: String,
-    /// Positive offsets read later in this file for both picture and sound.
+    /// Shared program offset. Positive values read later in this file.
     #[serde(default, skip_serializing_if = "is_default")]
     pub offset_ms: i64,
+    /// Override offset_ms for the microphone in a picture edit, including with zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_offset_ms: Option<i64>,
     /// Audio-only alternative to offset_ms, in signed 48 kHz samples.
     #[serde(default, skip_serializing_if = "is_default")]
     pub offset_samples: i64,
@@ -264,7 +267,9 @@ impl Source {
     }
 
     pub(crate) fn first_sample(&self, edit: &Edit) -> i64 {
-        edit.start_sample() as i64 + self.offset_ms * 48 + self.offset_samples
+        edit.start_sample() as i64
+            + self.audio_offset_ms.unwrap_or(self.offset_ms) * 48
+            + self.offset_samples
     }
 }
 
@@ -409,6 +414,13 @@ impl Edit {
             {
                 return Err(format!("invalid source settings for {id}").into());
             }
+            if let Some(offset) = s.audio_offset_ms
+                && (self.audio.is_some()
+                    || s.gain_db.is_none()
+                    || offset.unsigned_abs() > DAY_SAMPLES / 48)
+            {
+                return Err(format!("audio_offset_ms requires a picture timeline, gain_db and an offset within 24 hours for {id}").into());
+            }
             if s.offset_samples != 0 && s.offset_ms != 0 {
                 return Err(format!("choose one of offset_ms or offset_samples for {id}").into());
             }
@@ -501,6 +513,11 @@ impl Edit {
                     .is_some_and(|id| id == &shot.angle || !self.sources.contains_key(id))
             {
                 return Err(format!("invalid shot angle at {}", shot.at_ms).into());
+            }
+            for id in std::iter::once(&shot.angle).chain(&shot.right) {
+                if self.sources[id].offset_ms < -(self.start_ms as i64) {
+                    return Err(format!("picture for {id} starts before its recording").into());
+                }
             }
             if !(self.start_ms..self.end_ms).contains(&shot.at_ms)
                 || !(next..frames).contains(&self.frame(shot.at_ms))
@@ -669,12 +686,6 @@ impl Snapshot {
             let streams = meta["streams"].as_array().ok_or("no streams")?;
             let seconds = |v: &Value| v.as_str()?.parse::<f64>().ok();
             let origin = seconds(&meta["format"]["start_time"]).unwrap_or_default();
-            let start = s.first_sample(&self.edit) as f64 / 48000.;
-            let end = if self.edit.audio.is_some() {
-                start + length
-            } else {
-                (start + length).max((self.edit.end_ms as i64 + s.offset_ms) as f64 / 1000.)
-            };
             for (kind, used, range) in streams_needed {
                 if !used && range.is_none() {
                     continue;
@@ -703,7 +714,20 @@ impl Snapshot {
                         .map(|d| d + stream_start)
                         .or_else(|| seconds(&meta["format"]["duration"]))
                         .ok_or("unknown duration")?;
-                    let program = used.then_some((start, end, s.pad_silence));
+                    let program = used.then(|| {
+                        let start = if kind == "video" {
+                            (self.edit.start_ms as i64 + s.offset_ms) as f64 / 1000.
+                        } else {
+                            s.first_sample(&self.edit) as f64 / 48000.
+                        };
+                        let end = if self.edit.audio.is_some() {
+                            start + length
+                        } else {
+                            start
+                                + length.max((self.edit.end_ms - self.edit.start_ms) as f64 / 1000.)
+                        };
+                        (start, end, s.pad_silence)
+                    });
                     let direct = range.map(|&[a, b]| {
                         let unit = if kind == "video" {
                             self.edit.rate[1] as f64 / self.edit.rate[0] as f64
@@ -858,6 +882,7 @@ impl Project {
 
     pub(crate) fn render_id(&self) -> Result<String> {
         let mut hash = Sha256::new();
+        hash.update(b"picture-timing-v2");
         serde_json::to_writer(
             &mut hash,
             &(self.revision, self.edit(), &self.current.sha256),
@@ -875,6 +900,7 @@ impl Project {
                 .iter()
                 .filter_map(|(id, source)| source.gain_db.map(|_| id.as_str()))
                 .collect(),
+            audio_clocks: BTreeMap::new(),
             verified: Mutex::new(if preview {
                 self.current.stamps.clone()
             } else {
@@ -888,6 +914,7 @@ pub(crate) struct Originals<'a> {
     project: &'a Project,
     dir: &'a Directory,
     pub(crate) microphones: Vec<&'a str>,
+    pub(crate) audio_clocks: BTreeMap<&'a str, crate::AudioClock>,
     verified: Mutex<BTreeMap<String, FileStamp>>,
 }
 

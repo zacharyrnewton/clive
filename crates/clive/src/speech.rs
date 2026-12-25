@@ -41,20 +41,8 @@ impl Media {
         }
         let dir = directory()?;
         let mut decoder = self
-            .decode(source, start_ms)
-            .args([
-                "-t",
-                &format!("{duration_ms}ms"),
-                "-map",
-                "0:a:0",
-                "-ac",
-                "1",
-                "-ar",
-                "16000",
-                "-f",
-                "f32le",
-                "pipe:1",
-            ])
+            .mono_decoder(source, start_ms, 16_000)?
+            .args(["-t", &format!("{duration_ms}ms"), "pipe:1"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;

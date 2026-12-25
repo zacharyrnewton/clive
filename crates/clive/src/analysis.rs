@@ -65,23 +65,11 @@ fn rms(block: &[f32]) -> f64 {
 
 impl Media {
     pub(crate) fn waveform(&self, source: File) -> Result<Vec<f32>> {
-        Self::decode_wave(&mut self.decode(source, 0))
+        Self::decode_wave(&mut self.mono_decoder(source, 0, HZ)?)
     }
 
     fn decode_wave(command: &mut std::process::Command) -> Result<Vec<f32>> {
-        let raw = run(command.args([
-            "-t",
-            "7201",
-            "-map",
-            "0:a:0",
-            "-af",
-            "aresample=8000:async=1:first_pts=0",
-            "-ac",
-            "1",
-            "-f",
-            "f32le",
-            "pipe:1",
-        ]))?;
+        let raw = run(command.args(["-t", "7201", "pipe:1"]))?;
         if raw.is_empty() {
             return Err("no audio samples".into());
         }

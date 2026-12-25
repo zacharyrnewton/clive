@@ -1,4 +1,4 @@
-use super::{Picture, Range, selection, views};
+use super::{Picture, Range, views};
 use crate::{Directory, Media, Project, Result};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -55,7 +55,7 @@ impl Media {
                 }
                 let source = &edit.sources[id];
                 let mut file = inputs.open(id)?;
-                self.input_matrix(&mut file, Some(id))?;
+                let input = self.video_input(&mut file, id)?;
                 let mut layer = json!({"source":id, "file":source.file,
                     "position":if view.right.is_none() {"full"} else if id==view.left {"left"} else {"right"}});
                 if source.still {
@@ -64,8 +64,7 @@ impl Media {
                 } else {
                     let index = view.range.first + (frame - at);
                     let origin = view.origin(edit, id)?;
-                    let (seek, filters) = selection(edit.rate, run.0, index - run.0);
-                    let start = origin + seek;
+                    let (start, filters) = input.selection(edit.rate, origin, run.0, index - run.0);
                     let data = crate::run(self.decode_input(file, start, true).args([
                         "-map",
                         "0:v:0",
@@ -83,7 +82,11 @@ impl Media {
                     ]))?;
                     let stats = std::str::from_utf8(&data)?.trim();
                     let (number, pts) = stats.split_once(' ').ok_or("no selected frame")?;
-                    let actual = start as f64 + timestamp(pts)?;
+                    let den = i128::from(input.time_base[1]);
+                    let [fraction, scale] = input.origin_fraction_us;
+                    let shift = input.decoder_shift(start) - i128::from(input.origin_us) * den;
+                    let actual = timestamp(pts)?
+                        + (shift as f64 / den as f64 - fraction as f64 / scale as f64) / 1000.;
                     let [n, d] = edit.rate;
                     let target = origin as f64 + index as f64 * 1000. * d as f64 / n as f64;
                     layer["rule"] = json!("fps_nearest_grid_last_at_or_before");

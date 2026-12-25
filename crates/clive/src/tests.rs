@@ -593,6 +593,142 @@ fn assembled_picture_switches_at_output_frames_and_preserves_dialogue() -> Resul
 }
 
 #[test]
+fn microphone_override_is_absolute_and_requires_valid_picture_and_audio_starts() -> Result<()> {
+    let mut e = edit();
+    let start = e.start_sample() as i64;
+    assert_eq!(e.sources["b"].first_sample(&e), start + 9600);
+    for (offset, expected) in [(0, start), (-25, start - 1200)] {
+        e.sources.get_mut("b").unwrap().audio_offset_ms = Some(offset);
+        let saved: Edit = serde_json::from_value(serde_json::to_value(&e)?)?;
+        saved.frames()?;
+        assert_eq!(saved.sources["b"].first_sample(&saved), expected);
+    }
+    for (picture, audio) in [(-1002, 0), (0, -1002), (0, i64::MIN), (0, 86_400_001)] {
+        let s = e.sources.get_mut("b").unwrap();
+        s.offset_ms = picture;
+        s.audio_offset_ms = Some(audio);
+        assert!(e.frames().is_err());
+    }
+    let mut audio = dialogue();
+    audio.sources.get_mut("a").unwrap().audio_offset_ms = Some(0);
+    assert!(audio.frames().is_err());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires scripts/build-media"]
+fn numbered_frames_and_sample_markers_keep_their_phase_across_seeks_and_cuts() -> Result<()> {
+    let media = Media::bundled()?;
+    let temp = Scratch::new();
+    let dir = Directory::open(&temp.0)?;
+    dir.create("camera.mp4", |out| {
+        let mut process = media
+            .tool("ffmpeg")
+            .args(["-v", "error", "-f", "rawvideo", "-pixel_format", "yuv420p"])
+            .args(["-video_size", "64x64", "-framerate", "30", "-i", "pipe:0"])
+            .args([
+                "-f",
+                "lavfi",
+                "-itsoffset",
+                "0.013",
+                "-i",
+                "sine=r=48000:d=6",
+            ])
+            .args(["-af", "aeval='if(eq(mod(n,48000),2016),0.3,0)'"])
+            .args([
+                "-vf",
+                "setpts='N+1+3*gte(N,60)'",
+                "-fps_mode",
+                "passthrough",
+            ])
+            .args(["-movie_timescale", "3000", "-video_track_timescale", "30"])
+            .args(["-c:v", "libvpx-vp9", "-g", "1", "-deadline", "realtime"])
+            .args(["-c:a", "pcm_s24le", "-f", "mp4", "fd:"])
+            .stdin(Stdio::piped())
+            .stdout(out)
+            .spawn()?;
+        let mut pipe = process.stdin.take().unwrap();
+        let mut pixels = [128u8; 6144];
+        for number in 0..180 {
+            for (x, y) in pixels[..4096].iter_mut().enumerate() {
+                *y = if number & (1 << (x % 64 / 8)) == 0 {
+                    32
+                } else {
+                    200
+                };
+            }
+            pipe.write_all(&pixels)?;
+        }
+        drop(pipe);
+        assert!(process.wait()?.success());
+        Ok(())
+    })?;
+    let edit: Edit = serde_json::from_value(json!({
+        "size":[64,64],"rate":[30000,1001],"end_ms":5005,
+        "sources":{"cam":{"file":"camera.mp4","gain_db":0,"offset_ms":66,"audio_offset_ms":41}},
+        "shots":[{"at_ms":0,"angle":"cam"}],"omit_ms":[[1001,1502]]
+    }))?;
+    let apply = |e, dry| media.change(&dir, &dir, "edit.clive", 0, Change::Apply(e), dry);
+    for (picture, audio, kind) in [(66, 1200, "audio"), (1200, 41, "video")] {
+        let mut invalid = edit.clone();
+        let cam = invalid.sources.get_mut("cam").unwrap();
+        cam.offset_ms = picture;
+        cam.audio_offset_ms = Some(audio);
+        let error = apply(invalid, true).unwrap_err().to_string();
+        assert!(error.contains(kind), "{error}");
+    }
+    apply(edit, false)?;
+    let project = Project::load(&dir, "edit.clive")?;
+    for (name, preset, span) in [
+        ("full.webm", Preset::CpuFallback, None),
+        ("slice.webm", Preset::Preview, Some([70, 120])),
+    ] {
+        dir.create(name, |out| media.render(&project, &dir, out, preset, span))?;
+        let raw = run(media.decode(dir.read(name)?, 0).args([
+            "-an",
+            "-fps_mode",
+            "passthrough",
+            "-pix_fmt",
+            "yuv420p",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ]))?;
+        let [first, end] = span.unwrap_or([0, 135]);
+        assert_eq!(raw.len() as u64, (end - first) * 6144);
+        for (at, frame) in (first..end).zip(raw.as_chunks::<6144>().0) {
+            let number = (0..8).fold(0, |n, bit| n | (u64::from(frame[4 + bit * 8] > 100) << bit));
+            let uncut = if at < 30 { at } else { at + 15 };
+            let origin_ms = 13 + 66;
+            let latest_tick = (uncut * 1001 + origin_ms * 30 + 500) / 1000 - 1;
+            let expected = match latest_tick {
+                0..60 => latest_tick,
+                60..63 => 59,
+                _ => latest_tick - 3,
+            };
+            assert_eq!(number, expected, "{name} at frame {at}");
+        }
+    }
+    dir.create("mix.wav", |out| {
+        media.render(&project, &dir, out, Preset::Wav, None)
+    })?;
+    let raw = run(media
+        .decode(dir.read("mix.wav")?, 0)
+        .args(["-f", "f32le", "pipe:1"]))?;
+    let markers: Vec<_> = raw
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &s)| (f32::from_le_bytes(s).abs() > 0.1).then_some(i))
+        .collect();
+    assert_eq!(markers, [48, 72024, 120024, 168024, 216024]);
+    let sync = media.sync(&project, &dir, dir.read("mix.wav")?)?;
+    assert_eq!(sync["microphones"]["cam"][0]["lag_samples"], 0);
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires scripts/build-media"]
 fn switching_to_a_held_frame_keeps_it_until_the_next_timestamp() -> Result<()> {
     let media = Media::bundled()?;
