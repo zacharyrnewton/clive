@@ -1503,6 +1503,34 @@ fn audio_master_from_staggered_originals() -> Result<()> {
     };
     assert!(podcast("large.m4a", 160)? > 2 * podcast("small.m4a", 48)?);
     let full = render("full.wav", None)?;
+    let compare = |sources: &[(&str, i64)], start_ms, end_ms| {
+        media.compare_windows(
+            &dir,
+            "full.wav",
+            sources,
+            Scan {
+                start_ms,
+                end_ms,
+                step_ms: 500,
+            },
+            2,
+        )
+    };
+    let solo = compare(&[("a.flac", 2572)], 1000, 1500)?;
+    let estimate = &solo["windows"][0]["sources"]["a.flac"];
+    let with_makeup = -12. + 20. * 1.4_f64.log10();
+    assert!(
+        (estimate["gain_db"].as_f64().unwrap() - with_makeup).abs() < 1.,
+        "{solo}"
+    );
+    let comparison = compare(&[("a.flac", 3322), ("b.mp4", 250)], 4800, 6300)?;
+    let windows = &comparison["windows"];
+    assert_eq!(windows[0]["start_ms"], 4800);
+    assert_eq!(windows[2]["end_ms"], 6300);
+    for (i, file, lag) in [(0, "a.flac", 159478), (2, "b.mp4", 12021)] {
+        let estimate = &windows[i]["sources"][file];
+        assert!(estimate["lag_samples"].as_i64().unwrap().abs_diff(lag) <= 3);
+    }
     let stream = &media.probe(dir.read("full.wav")?)?["streams"][0];
     assert_eq!(stream["codec_name"], "pcm_s24le");
     assert_eq!(stream["sample_rate"], "48000");
