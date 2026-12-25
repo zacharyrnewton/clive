@@ -729,8 +729,8 @@ change in the mix. The agent interprets the evidence and chooses any edits.
   Identical stereo channels can read 3 dB above a mono recording.
 - `correlation` is the signed normalized dot product with the largest
   magnitude in the search. Ties favor the nearest offset to the center.
-  `alternative_abs` is the
-  strongest magnitude at least 1 ms from that peak, or null if unavailable.
+  `alternative_abs` is the strongest magnitude at least 1 ms from that
+  peak, or null if unavailable.
   Weak or competing peaks make timing and gain unreliable. Use radius 0
   to measure just the supplied offset.
 - `lag_ms` and `lag_samples` give the peak offset in ms and 48 kHz samples.
@@ -738,10 +738,11 @@ change in the mix. The agent interprets the evidence and chooses any edits.
   across windows. Each search starts at the same center, so rerun `align`
   after cuts or when peaks reach the search boundary.
 - `gain_db` measures the magnitude of the least-squares gain at that peak.
-  Negative correlation indicates inverted polarity. `residual_db` is the
-  RMS in dBFS left after subtracting all available signed projections from
-  the reference. Each source is fitted independently. Bleed or similar
-  sources can double-count sound and push the residual above the reference.
+  A strong, distinct negative peak suggests inverted polarity.
+  `residual_db` is the RMS in dBFS left after subtracting all available
+  signed projections from the reference. Clive fits each source
+  independently. Bleed or similar sources can double-count sound and
+  push the residual above the reference.
   Compression, extra sounds and timing between 0.125 ms steps can also
   raise the residual or distort gain. A weak peak alone cannot prove a mute.
 
@@ -753,7 +754,10 @@ shorter than 100 ms has levels only. Unavailable measurements are null.
 
 Use 1–16 distinct sources, centers within ±2 hours, a 0–10 ms radius,
 windows of at least 100 ms and up to 8192 windows within the reference.
-Each file is decoded in full. The command writes nothing.
+For long comparisons, use the smallest radius that covers the expected
+drift. Each additional millisecond of radius adds up to 16 offsets to
+check per source per window. Each file is decoded in full. The command
+writes nothing.
 
 ### Trace and verify a render
 

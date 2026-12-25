@@ -225,12 +225,12 @@ fn execute(args: &[String]) -> Result<Value> {
         }
         ("compare", [a, b, radius, center @ ..]) if center.len() <= 1 => {
             let center = center.first().map_or(Ok(0), |v| v.parse())?;
-            return tools.compare(
-                src.read_media(a)?,
-                src.read_media(b)?,
-                radius.parse()?,
-                center,
-            );
+            let reference = src.read_media(a)?;
+            let other = match src.read_media(b) {
+                Err(_) if b == "--windows" => return Err(USAGE.into()),
+                file => file?,
+            };
+            return tools.compare(reference, other, radius.parse()?, center);
         }
         ("compare", [reference, flag, start, end, step, radius, pairs @ ..])
             if flag == "--windows" =>
