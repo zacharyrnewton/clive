@@ -235,6 +235,10 @@ pub(crate) fn round(value: u64, n: u64, d: u64) -> u64 {
     (value * n + d / 2) / d
 }
 
+pub(crate) fn valid_rate([n, d]: [u64; 2]) -> bool {
+    (1..=1_000_000).contains(&n) && (1..=100_000).contains(&d) && n >= d && n <= 120 * d
+}
+
 impl AudioTimeline {
     fn length(&self) -> Result<u64> {
         if self.end_sample > DAY_SAMPLES
@@ -464,12 +468,8 @@ impl Edit {
     }
 
     fn picture_frames(&self) -> Result<u64> {
-        let [n, d] = self.rate;
         let [w, h] = self.size;
-        if !(1..=1_000_000).contains(&n)
-            || !(1..=100_000).contains(&d)
-            || n < d
-            || n > 120 * d
+        if !valid_rate(self.rate)
             || !(64..=4096).contains(&w)
             || w % 4 != 0
             || !(64..=2160).contains(&h)
@@ -882,7 +882,7 @@ impl Project {
 
     pub(crate) fn render_id(&self) -> Result<String> {
         let mut hash = Sha256::new();
-        hash.update(b"picture-timing-v2");
+        hash.update(b"picture-timing-v3");
         serde_json::to_writer(
             &mut hash,
             &(self.revision, self.edit(), &self.current.sha256),

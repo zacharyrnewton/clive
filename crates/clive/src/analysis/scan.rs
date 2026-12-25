@@ -181,7 +181,7 @@ impl Media {
         }
         let before = stamp(&source)?;
         let version = match track {
-            Track::Video => "scan-v5",
+            Track::Video => "scan-v7",
             Track::Audio { .. } => "scan-v6",
         };
         let key = serde_json::to_vec(&(version, &before, track, range))?;
@@ -225,7 +225,13 @@ impl Media {
         Ok(report)
     }
 
-    fn scan_input(&self, source: File, meta: &Value, range: Scan, audio: bool) -> Command {
+    pub(crate) fn scan_input(
+        &self,
+        source: File,
+        meta: &Value,
+        start_ms: u64,
+        audio: bool,
+    ) -> Command {
         let format = meta["format"]["format_name"].as_str();
         let origin = seconds(&meta["format"]["start_time"]).unwrap_or_default();
         if matches!(format, Some("mpegts" | "mpeg" | "ogg")) {
@@ -244,17 +250,18 @@ impl Media {
         } else {
             1
         };
-        let mut seek = range.start_ms.saturating_sub(u64::from(lead) * 1000);
+        let mut seek = start_ms.saturating_sub(u64::from(lead) * 1000);
         let before_picture = meta["streams"].as_array().is_some_and(|streams| {
             streams.iter().any(|s| {
                 s["codec_type"] == "video"
                     && seconds(&s["start_time"]).is_some_and(|t| t - origin > seek as f64 / 1000.)
             })
         });
-        if audio && (format == Some("matroska,webm") || before_picture) {
+        if (audio && (format == Some("matroska,webm") || before_picture)) || (!audio && seek < 1000)
+        {
             seek = 0;
         }
-        let mut cmd = self.decode_input(source, seek, !audio);
+        let mut cmd = Self::decode_input(self.decoder(source), seek, !audio);
         cmd.args(["-copyts", "-start_at_zero"]);
         cmd
     }
@@ -282,7 +289,7 @@ impl Media {
         filters += &format!(
             ",scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease:flags=area{matrix},format=rgb24,pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2"
         );
-        let mut cmd = self.scan_input(source, &meta, range, false);
+        let mut cmd = self.scan_input(source, &meta, range.start_ms, false);
         cmd.args([
             "-map",
             "0:v:0",
@@ -360,7 +367,7 @@ impl Media {
             }
         }
         let window = range.step_ms * 48;
-        let mut cmd = self.scan_input(source, &meta, range, true);
+        let mut cmd = self.scan_input(source, &meta, range.start_ms, true);
         cmd.args([
             "-map",
             "0:a:0",

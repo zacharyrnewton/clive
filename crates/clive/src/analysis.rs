@@ -1,6 +1,7 @@
 mod compare;
 pub(crate) mod scan;
 pub(crate) mod verify;
+mod video;
 
 use crate::{Directory, Media, Project, Result, run};
 use serde_json::{Value, json};

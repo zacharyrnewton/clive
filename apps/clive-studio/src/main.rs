@@ -1,6 +1,7 @@
 use clive::{Change, Directory, Edit, Export, Media, Preset, Project, Result, Scan, Track};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     env,
     io::{self, IsTerminal, Write},
     path::Path,
@@ -22,6 +23,8 @@ const USAGE: &str = "clive-studio MEDIA_DIR WORK_DIR <command>
   scan audio FILE START_MS END_MS WINDOW_MS SILENCE_DB [--page OFFSET COUNT] [--cache]
   sheet FILE START_MS END_MS STEP_MS OUT.png
   levels FILE THRESHOLD_DB JOIN_MS
+  cuts FILE NUM/DEN
+  compare video REFERENCE NUM/DEN ID FILE OFFSET_MS ... [--range FIRST END]...
   align REFERENCE FILE [AT_MS]
   compare REFERENCE FILE RADIUS_MS [CENTER_MS]
   compare REFERENCE --windows START_MS END_MS WINDOW_MS RADIUS_MS FILE CENTER_MS ...
@@ -44,6 +47,12 @@ Use storyline to order clips with attached sounds and B-roll. Show includes the 
 Set master_limiter to \"off\" or {\"ceiling_db\":-6} (default 0.72 linear).
 Set max_true_peak_db to reject renders above a decoded dBTP limit. Inspect peaks with check.
 Omit id for new shots. Keep assigned IDs when editing. Labels are optional and may repeat.";
+
+fn video_rate(rate: &str) -> Result<[u64; 2]> {
+    rate.split_once('/')
+        .and_then(|(n, d)| Some([n.parse().ok()?, d.parse().ok()?]))
+        .ok_or_else(|| "use NUM/DEN for the frame rate, for example 30000/1001".into())
+}
 
 fn scan_range(start: &str, end: &str, step: &str) -> Result<Scan> {
     Ok(Scan {
@@ -212,6 +221,41 @@ fn execute(args: &[String]) -> Result<Value> {
                 };
             }
             return tools.verify(&Project::load(&dst, name)?, &src, &dst, file, options);
+        }
+        ("cuts", [file, rate]) => return tools.cuts(&src, file, video_rate(rate)?),
+        ("compare", [kind, reference, rate, args @ ..])
+            if kind == "video" && (rate.contains('/') || args.len() > 1) =>
+        {
+            let rate = video_rate(rate)?;
+            let (triples, rest) = args.as_chunks::<3>();
+            if !rest.is_empty() {
+                return Err(
+                    "supply ID FILE OFFSET_MS per source and --range FIRST END per interval".into(),
+                );
+            }
+            let mut sources = BTreeMap::new();
+            let mut ranges = Vec::new();
+            for [id, file, offset] in triples {
+                if id == "--range" {
+                    let index = |value: &str| {
+                        value
+                            .parse::<u64>()
+                            .map_err(|_| "use nonnegative frame numbers for --range")
+                    };
+                    ranges.push([index(file)?, index(offset)?]);
+                } else {
+                    let offset = offset.parse().map_err(|_| {
+                        format!("use an integer offset in milliseconds for source {id}")
+                    })?;
+                    if sources
+                        .insert(id.as_str(), (file.as_str(), offset))
+                        .is_some()
+                    {
+                        return Err(format!("duplicate source {id}").into());
+                    }
+                }
+            }
+            return tools.compare_video(&src, reference, rate, &sources, &ranges);
         }
         ("sync", [name, file]) => {
             return tools.sync(&Project::load(&dst, name)?, &src, dst.read(file)?);
