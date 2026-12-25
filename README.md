@@ -192,7 +192,10 @@ clive-studio media work apply dialogue.clive 0 <<'JSON'
 {
   "audio": {"end_sample": 480000, "omit_samples": [[144007, 168011]]},
   "sources": {
-    "host": {"file": "host.mp4", "gain_db": 0},
+    "host": {
+      "file": "host.mp4", "gain_db": 0,
+      "gate": {"threshold_db": -38, "attack_ms": 10, "hold_ms": 180, "release_ms": 120}
+    },
     "guest": {
       "file": "guest.flac", "gain_db": 2, "offset_samples": 120000,
       "gain_points": [
@@ -243,6 +246,30 @@ The saved edit retains a zero `start_ms` for compatibility. Use
 
 Reopen with `show` to revise the mix. Use the same revision, dry-run and
 undo workflow as for a picture edit. Every export reads the original tracks.
+
+### Mute idle microphones
+
+Check `mic_gate` in `clive-studio doctor`. If false, rebuild the bundle
+with `scripts/build-media` for the `amultiply` filter.
+Add `gate` to any source with `gain_db`, as on the host above. Clive tracks
+each mic independently in audio and video programs, including program clips
+in a storyline. The gate uses no gain points, regardless of how often it
+opens. Omit `gate` to keep the original processing.
+
+Set all four fields. Clive measures absolute sample peaks after the high
+pass, base gain and gain points, before compression. Choose `threshold_db`
+(−100 to 0 dBFS) above idle room noise and below quiet speech. Clive ramps
+up over `attack_ms` (1–1000), looking ahead so the first peak at or above
+threshold passes at full gain without shifting the audio. It holds full
+gain for `hold_ms` (0–10000) after the last such peak and ramps back to
+silence over `release_ms` (1–10000). Times are whole milliseconds.
+The gate follows the uncut program clock, so peaks inside an omission can
+still open the mic before the join or keep it open afterward.
+
+Preview a quiet phrase and a pause with `render`. If the mic cuts out
+between words, increase the hold or lower the threshold. Read the complete
+edit and revision with `show`, change just that mic's `gate` and send the
+edit back to `apply`. No reference recording or separate analysis is needed.
 
 ### Set and verify master peaks
 
