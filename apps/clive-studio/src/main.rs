@@ -24,6 +24,7 @@ const USAGE: &str = "clive-studio MEDIA_DIR WORK_DIR <command>
   levels FILE THRESHOLD_DB JOIN_MS
   align REFERENCE FILE [AT_MS]
   compare REFERENCE FILE RADIUS_MS [CENTER_MS]
+  compare REFERENCE --windows START_MS END_MS WINDOW_MS RADIUS_MS FILE CENTER_MS ...
   sync PROJECT EXPORT
   trace PROJECT FRAME
   verify PROJECT EXPORT [--range FIRST END] [--reference FILE] [--from-ms MS]
@@ -224,11 +225,30 @@ fn execute(args: &[String]) -> Result<Value> {
         }
         ("compare", [a, b, radius, center @ ..]) if center.len() <= 1 => {
             let center = center.first().map_or(Ok(0), |v| v.parse())?;
-            return tools.compare(
-                src.read_media(a)?,
-                src.read_media(b)?,
+            let reference = src.read_media(a)?;
+            let other = match src.read_media(b) {
+                Err(_) if b == "--windows" => return Err(USAGE.into()),
+                file => file?,
+            };
+            return tools.compare(reference, other, radius.parse()?, center);
+        }
+        ("compare", [reference, flag, start, end, step, radius, pairs @ ..])
+            if flag == "--windows" =>
+        {
+            let (pairs, tail) = pairs.as_chunks::<2>();
+            if !tail.is_empty() {
+                return Err(USAGE.into());
+            }
+            let sources = pairs
+                .iter()
+                .map(|[name, center]| -> Result<_> { Ok((name.as_str(), center.parse()?)) })
+                .collect::<Result<Vec<_>>>()?;
+            return tools.compare_windows(
+                &src,
+                reference,
+                &sources,
+                scan_range(start, end, step)?,
                 radius.parse()?,
-                center,
             );
         }
         ("frame", [file, start, width, out]) => dst.create(out, |o| {

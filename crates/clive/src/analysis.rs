@@ -1,3 +1,4 @@
+mod compare;
 pub(crate) mod scan;
 pub(crate) mod verify;
 

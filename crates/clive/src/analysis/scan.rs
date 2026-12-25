@@ -9,7 +9,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-const ROWS: usize = 8192;
+pub(super) const ROWS: usize = 8192;
 const PAGE: usize = 64;
 const CACHE_BYTES: u64 = 2 * 1024 * 1024;
 const WIDTH: usize = 160;
@@ -36,7 +36,7 @@ fn seconds(value: &Value) -> Option<f64> {
 }
 
 impl Scan {
-    fn validate(self, limit: usize) -> Result<()> {
+    pub(super) fn validate(self, limit: usize) -> Result<()> {
         if self.start_ms >= self.end_ms
             || self.end_ms > 86_400_000
             || self.end_ms - self.start_ms > 7_200_000
