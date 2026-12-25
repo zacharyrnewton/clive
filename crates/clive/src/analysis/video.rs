@@ -56,6 +56,8 @@ fn aspect(video: &Value) -> Result<f64> {
 }
 
 struct Stream {
+    file: File,
+    before: project::FileStamp,
     decoder: Option<Decoder>,
     first: u64,
     start_us: [i128; 2],
@@ -72,6 +74,7 @@ impl Stream {
         from: Option<u64>,
         reference: Option<(f64, u64)>,
     ) -> Result<Self> {
+        let before = project::stamp(&file)?;
         let meta = media.probe_and_rewind(&mut file)?;
         let input = Media::video_metadata(&meta, id)?;
         let video = crate::video_stream(&meta)?;
@@ -113,7 +116,7 @@ impl Stream {
              :eval=frame:flags=area+full_chroma_int{matrix}:out_color_matrix=bt709:out_range=tv,\
              format=yuv444p,pad=256:144:(ow-iw)/2:(oh-ih)/2:eval=frame,scale=32:18:flags=area"
         );
-        let mut cmd = media.grid_decoder(file, seek);
+        let mut cmd = media.grid_decoder(file.try_clone()?, seek);
         cmd.args([
             "-map",
             "0:v:0",
@@ -129,11 +132,20 @@ impl Stream {
             .then(|| Decoder::start(&mut cmd))
             .transpose()?;
         Ok(Self {
+            file,
+            before,
             decoder,
             first,
             start_us: [delay, base],
             aspect,
         })
+    }
+
+    fn check_unchanged(&self, id: &str) -> Result<()> {
+        if project::stamp(&self.file)? != self.before {
+            return Err(format!("{id} changed during analysis").into());
+        }
+        Ok(())
     }
 
     fn read(&mut self, pixels: &mut Thumbnail) -> Result<bool> {
@@ -236,6 +248,7 @@ impl Media {
             (before, change, after) = (change, after, following);
             length = next_length;
         }
+        video.check_unchanged(file)?;
         Ok(json!({"file":file,"rate":rate,"start_frame":video.first,"end_frame":at,"cuts":cuts}))
     }
 
@@ -334,6 +347,10 @@ impl Media {
                 scores.insert(id, error.report(start.max(stream.first)));
             }
             rows.push(json!({"start_frame":start,"end_frame":at,"scores":scores}));
+        }
+        video.check_unchanged(reference)?;
+        for (id, stream) in streams {
+            stream.check_unchanged(id)?;
         }
         Ok(json!({"reference":reference,"rate":rate,"sources":inputs,"ranges":rows}))
     }

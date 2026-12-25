@@ -378,19 +378,14 @@ impl Media {
         }
         let meta = self.probe_and_rewind(&mut source)?;
         let matrix = Self::picture_matrix(&meta, None)?;
-        let start = i64::try_from(start_ms)?
-            .checked_mul(1000)
-            .ok_or("invalid frame time")?;
-        let fine = time_base(video_stream(&meta)?)
-            .is_some_and(|[n, d]| u64::from(d) > u64::from(n) * 1_000_000);
-        let trim = start - i64::from(fine);
-        let bytes = run(self.scan_input(source, &meta, start_ms, false).args([
+        let (mut cmd, trim) = self.video_inspection(source, &meta, start_ms)?;
+        let bytes = run(cmd.args([
             "-map",
             "0:v:0",
             "-frames:v",
             "1",
             "-vf",
-            &format!("settb=1/1000000,trim=start_pts={trim},scale={width}:-2{matrix}"),
+            &format!("{trim},scale={width}:-2{matrix}"),
             "-c:v",
             "png",
             "-f",

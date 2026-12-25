@@ -355,10 +355,10 @@ can escape detection.
 
 Use `inspect_ms` with `frame` to see a candidate. Clive estimates the
 source time from the video start and rounds down because `frame` reads
-at or after the requested time. On clocks finer than a microsecond it
-allows one microsecond for start-time rounding. For variable or rounded
-timestamps, held frames or rate conversion, check nearby timestamps
-with `scan video`.
+at or after the requested time. Both `frame` and `scan video` convert
+presentation timestamps to microseconds before subtracting the file
+start. For variable or rounded timestamps, held frames or rate conversion,
+check nearby timestamps with `scan video`.
 
 ### Read a comparison
 
