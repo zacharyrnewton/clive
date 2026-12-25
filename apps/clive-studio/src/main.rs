@@ -1,4 +1,4 @@
-use clive::{Change, Directory, Edit, Media, Preset, Project, Result, Scan, Track};
+use clive::{Change, Directory, Edit, Export, Media, Preset, Project, Result, Scan, Track};
 use serde_json::{Value, json};
 use std::{
     env,
@@ -13,7 +13,8 @@ const USAGE: &str = "clive-studio MEDIA_DIR WORK_DIR <command>
   undo|redo PROJECT REVISION [--dry-run]
   upgrade PROJECT REVISION
   show PROJECT [--edit]
-  render PROJECT preview|cpu-fallback OUT.webm [FIRST_FRAME END_FRAME]
+  render PROJECT preview|cpu-fallback|mp4 OUT [FIRST_FRAME END_FRAME] [--crf N] [--audio-kbps N]
+  render PROJECT m4a OUT.m4a [FIRST_SAMPLE END_SAMPLE] [--audio-kbps N]
   render PROJECT wav OUT.wav [FIRST_SAMPLE END_SAMPLE]
   assemble PROJECT OUT.webm RANGE.webm RANGE.webm [...]
   probe FILE
@@ -32,6 +33,9 @@ const USAGE: &str = "clive-studio MEDIA_DIR WORK_DIR <command>
 
 Use paths relative to MEDIA_DIR for FILE, REFERENCE and source file fields, e.g. host/take.wav.
 Keep projects, edit files, exports and outputs directly in WORK_DIR. Avoid symlinks and hidden names.
+Use doctor for available presets. Preview and cpu-fallback write WebM with VP9 and Opus.
+MP4 uses VP9 and AAC. M4A uses AAC. WAV is 24-bit PCM.
+VP9 CRF is 0..63 (lower is better). Opus and AAC target 32..192 kbps (default 96).
 Use a .clive project filename. Pipe one edit, pass - for interactive stdin or supply EDIT.json.
 Read revision and edit together with show PROJECT. Add --edit for just the JSON accepted by apply.
 On a mic with gain_db, set gate with threshold_db, attack_ms, hold_ms and release_ms to mute idle audio.
@@ -46,6 +50,42 @@ fn scan_range(start: &str, end: &str, step: &str) -> Result<Scan> {
         end_ms: end.parse()?,
         step_ms: step.parse()?,
     })
+}
+
+fn render_options(name: &str, tail: &[String]) -> Result<(Export, Option<[u64; 2]>)> {
+    let preset = match name {
+        "preview" => Preset::Preview,
+        "cpu-fallback" => Preset::CpuFallback,
+        "wav" => Preset::Wav,
+        "mp4" => Preset::Mp4,
+        "m4a" => Preset::M4a,
+        "mp3" => return Err("MP3 encoding is unavailable. Use m4a or wav".into()),
+        "h264" => return Err("H.264 encoding is unavailable. The mp4 preset uses VP9".into()),
+        _ => return Err("choose preview, cpu-fallback, wav, mp4 or m4a".into()),
+    };
+    let mut args = tail.iter().map(String::as_str);
+    let span = if tail.first().is_some_and(|s| s.parse::<i128>().is_ok()) {
+        let mut endpoint = || {
+            args.next()
+                .and_then(|s| s.parse().ok())
+                .ok_or("provide both range endpoints as nonnegative integers")
+        };
+        Some([endpoint()?, endpoint()?])
+    } else {
+        None
+    };
+    let (mut crf, mut kbps) = (None, None);
+    while let Some(flag) = args.next() {
+        let value = args.next().unwrap_or_default();
+        match flag {
+            "--crf" if crf.is_none() => crf = Some(value.parse().map_err(|_| "use --crf 0..63")?),
+            "--audio-kbps" if kbps.is_none() => {
+                kbps = Some(value.parse().map_err(|_| "use --audio-kbps 32..192")?)
+            }
+            _ => return Err(format!("unknown or repeated render option: {flag}").into()),
+        }
+    }
+    Ok((preset.configure(crf, kbps)?, span))
 }
 
 fn execute(args: &[String]) -> Result<Value> {
@@ -98,19 +138,9 @@ fn execute(args: &[String]) -> Result<Value> {
             return tools.change(&src, &dst, name, revision, change, dry);
         }
         ("render", [name, preset, out, tail @ ..]) => {
+            let (export, span) = render_options(preset, tail)?;
             let project = Project::load(&dst, name)?;
-            let preset = match preset.as_str() {
-                "preview" => Preset::Preview,
-                "cpu-fallback" => Preset::CpuFallback,
-                "wav" => Preset::Wav,
-                _ => return Err("choose preview, cpu-fallback or wav".into()),
-            };
-            let span = match tail {
-                [] => None,
-                [a, b] => Some([a.parse()?, b.parse()?]),
-                _ => return Err(USAGE.into()),
-            };
-            return dst.create(out, |f| tools.render(&project, &src, f, preset, span));
+            return dst.create(out, |f| tools.render(&project, &src, f, export, span));
         }
         ("assemble", [name, out, parts @ ..]) => {
             let project = Project::load(&dst, name)?;

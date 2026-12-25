@@ -385,6 +385,41 @@ impl Media {
 }
 
 #[test]
+fn export_controls_and_missing_codecs_are_specific_to_the_preset() -> Result<()> {
+    assert!(Preset::Wav.configure(None, Some(96)).is_err());
+    assert!(Preset::M4a.configure(Some(25), None).is_err());
+    assert!(Preset::Mp4.configure(Some(64), None).is_err());
+    assert!(Preset::Preview.configure(None, Some(193)).is_err());
+    let mut caps = Capabilities {
+        mic_gate: false,
+        input_codecs: ["vp9".into(), "opus".into(), "rawvideo".into()].into(),
+        input_formats: ["rawvideo".into()].into(),
+        bitstream_filters: ["vp9_superframe".into()].into(),
+        encoders: ["libvpx-vp9".into(), "libopus".into(), "rawvideo".into()].into(),
+        muxers: ["webm".into(), "mp4".into(), "rawvideo".into()].into(),
+    };
+    caps.require(Preset::CpuFallback, false)?;
+    for preset in [Preset::Mp4, Preset::M4a] {
+        assert!(
+            caps.require(preset, false)
+                .unwrap_err()
+                .to_string()
+                .contains("aac encoder")
+        );
+    }
+    caps.encoders.insert("aac".into());
+    caps.input_codecs.insert("aac".into());
+    caps.muxers.remove("mp4");
+    assert!(
+        caps.require(Preset::M4a, false)
+            .unwrap_err()
+            .to_string()
+            .contains("mp4 muxer")
+    );
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires scripts/build-media"]
 fn assembled_picture_switches_at_output_frames_and_preserves_dialogue() -> Result<()> {
     let media = Media::bundled()?;
@@ -1055,6 +1090,28 @@ fn multicam_render_and_preview() -> Result<()> {
         assert_eq!(qc["true_peak_db"], report["true_peak_db"]);
         println!("{file} {report} {qc}");
     }
+    let mp4 = |file: &str, crf| -> Result<u64> {
+        let export = Preset::Mp4.configure(Some(crf), Some(128))?;
+        let report = dir.create(file, |out| {
+            media.render(&project, &dir, out, export, Some([7, 69]))
+        })?;
+        let meta = media.probe(dir.read(file)?)?;
+        let streams = &meta["streams"];
+        assert_eq!(streams[0]["codec_name"], "vp9");
+        assert_eq!(streams[0]["avg_frame_rate"], "30000/1001");
+        for tag in ["color_space", "color_primaries", "color_transfer"] {
+            assert_eq!(streams[0][tag], "bt709", "{tag} in {file}");
+        }
+        assert_eq!(streams[1]["codec_name"], "aac");
+        assert_eq!(
+            streams[1]["duration_ts"],
+            project.edit().samples(69) - project.edit().samples(7)
+        );
+        assert_eq!(media.check(dir.read(file)?)?["frames"], 62);
+        assert_eq!(report["export"]["crf"], crf);
+        Ok(streams[0]["bit_rate"].as_str().unwrap().parse()?)
+    };
+    assert!(mp4("fine.mp4", 8)? > mp4("coarse.mp4", 56)?);
     let sync = media.sync(&project, &dir, dir.read("full.webm")?)?;
     assert_eq!(sync["decoded_samples_8k"], 40040);
     for mic in ["a", "b"] {
@@ -1294,6 +1351,14 @@ fn master_ceiling_controls_intersample_overshoot_without_lifting_quiet_dialogue(
     let error = render("over.wav", None).unwrap_err();
     assert!(error.to_string().contains("exceeds -1 dBTP"), "{error}");
     assert!(!dir.exists("over.wav")?);
+    let comparison = media.verify(
+        &Project::load(&dir, name)?,
+        &dir,
+        &dir,
+        "legacy.wav",
+        Verification::default(),
+    )?;
+    assert_eq!(comparison["against_project"]["samples_8k_delta"], 0);
 
     edit.master_limiter = MasterLimiter::CeilingDb(-6.);
     save(edit.clone(), 2)?;
@@ -1419,6 +1484,24 @@ fn audio_master_from_staggered_originals() -> Result<()> {
     };
     let report = save(dialogue(), 0)?;
     assert_eq!(report["samples"], reference.len());
+    let project = Project::load(&dir, name)?;
+    let podcast = |file: &str, kbps| -> Result<u64> {
+        let export = Preset::M4a.configure(None, Some(kbps))?;
+        let report = dir.create(file, |out| media.render(&project, &dir, out, export, None))?;
+        let meta = media.probe(dir.read(file)?)?;
+        let streams = meta["streams"].as_array().unwrap();
+        assert_eq!(streams.len(), 1);
+        assert_eq!(streams[0]["codec_name"], "aac");
+        assert_eq!(streams[0]["channels"], 1);
+        assert_eq!(streams[0]["duration_ts"], reference.len());
+        assert_eq!(report["export"]["audio_kbps"], kbps);
+        assert_eq!(
+            &media.check(dir.read(file)?)?["samples"],
+            report.get("decoded_samples").unwrap_or(&report["samples"])
+        );
+        Ok(streams[0]["bit_rate"].as_str().unwrap().parse()?)
+    };
+    assert!(podcast("large.m4a", 160)? > 2 * podcast("small.m4a", 48)?);
     let full = render("full.wav", None)?;
     let stream = &media.probe(dir.read("full.wav")?)?["streams"][0];
     assert_eq!(stream["codec_name"], "pcm_s24le");
@@ -1429,7 +1512,6 @@ fn audio_master_from_staggered_originals() -> Result<()> {
         render("join.wav", Some([157003, 180008]))?,
         full[157003 * 4..180008 * 4]
     );
-    let project = Project::load(&dir, name)?;
     let clean = media.verify(&project, &dir, &dir, "full.wav", Verification::default())?;
     assert_eq!(clean["against_project"]["status"], "consistent", "{clean}");
     let mut damaged: Vec<_> = full
@@ -1460,16 +1542,18 @@ fn audio_master_from_staggered_originals() -> Result<()> {
     assert!(silent["count"].as_u64().unwrap() > 5);
     assert_eq!(silent["examples"][0]["at_ms"], 4200);
     assert!((5000..=5040).contains(&silent["examples"][0]["end_ms"].as_u64().unwrap()));
-    let sync = media.sync(&project, &dir, dir.read("full.wav")?)?;
-    for id in ["a", "b"] {
-        assert!(
-            sync["microphones"][id][0]["lag_samples"]
-                .as_i64()
-                .unwrap()
-                .abs()
-                <= 6,
-            "{sync}"
-        );
+    for file in ["full.wav", "large.m4a"] {
+        let sync = media.sync(&project, &dir, dir.read(file)?)?;
+        for id in ["a", "b"] {
+            assert!(
+                sync["microphones"][id][0]["lag_samples"]
+                    .as_i64()
+                    .unwrap()
+                    .abs()
+                    <= 6,
+                "{file} {sync}"
+            );
+        }
     }
     let mut next = project.edit().clone();
     next.sources.get_mut("a").unwrap().gain_points.clear();
