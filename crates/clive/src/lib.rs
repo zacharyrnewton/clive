@@ -195,6 +195,7 @@ impl Capabilities {
         if preset.default_crf().is_some() {
             require(&self.input_codecs, "vp9", "decoder")?;
             if copy_video {
+                require(&self.muxers, "ivf", "muxer")?;
                 require(&self.encoders, "wrapped_avframe", "encoder")?;
             } else {
                 require(&self.encoders, "libvpx-vp9", "encoder")?;
@@ -542,7 +543,7 @@ impl Media {
                 "-demuxers",
                 "mov matroska mp3 flac wav aiff caf ogg avi mxf mpegts ivf f32le",
             ),
-            ("-muxers", "f32le null ivf"),
+            ("-muxers", "f32le null"),
             ("-bsfs", ""),
             (
                 "-filters",

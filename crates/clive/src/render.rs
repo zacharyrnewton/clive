@@ -800,9 +800,6 @@ impl Media {
         if video {
             cmd.args(["-r", &format!("{n}/{d}")]);
         }
-        let webm = [
-            "-c:a", "libopus", "-b:a", "96k", "-ar", "48000", "-f", "webm",
-        ];
         let settings = match export {
             Output::Assemble(..) => {
                 Self::filter_graph(&mut cmd, mappings, &filters)?;
@@ -823,8 +820,15 @@ impl Media {
                     "bt709",
                     "-color_primaries",
                     "bt709",
-                ])
-                .args(webm);
+                    "-c:a",
+                    "libopus",
+                    "-b:a",
+                    "96k",
+                    "-ar",
+                    "48000",
+                    "-f",
+                    "webm",
+                ]);
                 return Ok(cmd);
             }
             Output::Render(settings, _) => settings,
@@ -1064,7 +1068,37 @@ impl Media {
         settings: impl Into<Export>,
         span: Option<[u64; 2]>,
     ) -> Result<Value> {
-        self.export(project, src, output, Output::Render(settings.into(), span))
+        self.export(
+            project,
+            src,
+            output,
+            Output::Render(settings.into(), span),
+            project.edit().max_true_peak_db,
+        )
+    }
+
+    pub(crate) fn prediction(
+        &self,
+        project: &Project,
+        src: &Directory,
+        work: &Directory,
+        span: Option<[u64; 2]>,
+    ) -> Result<File> {
+        let mut file = work.scratch()?;
+        let preset = if project.edit().audio.is_some() {
+            Preset::Wav
+        } else {
+            Preset::Preview
+        };
+        self.export(
+            project,
+            src,
+            file.try_clone()?,
+            Output::Render(preset.into(), span),
+            None,
+        )?;
+        file.rewind()?;
+        Ok(file)
     }
 
     /// Copy ordered, contiguous cpu-fallback WebM ranges from the work directory
@@ -1080,7 +1114,13 @@ impl Media {
         if parts.len() < 2 {
             return Err("supply at least two rendered ranges".into());
         }
-        self.export(project, src, output, Output::Assemble(work, parts))
+        self.export(
+            project,
+            src,
+            output,
+            Output::Assemble(work, parts),
+            project.edit().max_true_peak_db,
+        )
     }
 
     fn export(
@@ -1089,6 +1129,7 @@ impl Media {
         src: &Directory,
         mut output: File,
         export: Output,
+        max_true_peak_db: Option<f64>,
     ) -> Result<Value> {
         let timer = Instant::now();
         let edit = project.edit();
@@ -1247,7 +1288,7 @@ impl Media {
             )
             .into());
         }
-        if let Some(max) = edit.max_true_peak_db
+        if let Some(max) = max_true_peak_db
             && audio.true_peak_db > max
         {
             return Err(format!(
@@ -1258,7 +1299,7 @@ impl Media {
         let mut report = json!({
             "revision":project.revision, "samples":expected,"elapsed_ms":timer.elapsed().as_millis(),
             "sample_peak_db":audio.sample_peak_db, "true_peak_db":audio.true_peak_db,
-            "master_limiter":edit.master_limiter,"max_true_peak_db":edit.max_true_peak_db,
+            "master_limiter":edit.master_limiter,"max_true_peak_db":max_true_peak_db,
             "sources_used":required.len(), "peak_audio_inputs":peak_audio, "peak_picture_inputs":peak_picture
         });
         if let Output::Render(settings, _) = export {

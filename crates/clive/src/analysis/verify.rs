@@ -1,6 +1,6 @@
 use super::{HZ, correlation, db, loudest, rms};
 use crate::{
-    Directory, Media, Preset, Project, Result,
+    Directory, Media, Project, Result,
     render::{Decoder, timestamp},
 };
 use command_fds::{CommandFdExt, FdMapping};
@@ -585,15 +585,7 @@ impl Media {
             .reference
             .map(|name| media.read_media(name))
             .transpose()?;
-        let mut preview = work.scratch()?;
-        self.render(
-            project,
-            media,
-            preview.try_clone()?,
-            if video { Preset::Preview } else { Preset::Wav },
-            options.range,
-        )?;
-        preview.rewind()?;
+        let preview = self.prediction(project, media, work, options.range)?;
         let mut expected = Recording::open(self, preview, video, None)?;
         let mut actual = Recording::open(self, output, video, Some(work))?;
         let mut reference = reference

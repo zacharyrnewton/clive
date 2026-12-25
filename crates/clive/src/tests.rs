@@ -1351,6 +1351,14 @@ fn master_ceiling_controls_intersample_overshoot_without_lifting_quiet_dialogue(
     let error = render("over.wav", None).unwrap_err();
     assert!(error.to_string().contains("exceeds -1 dBTP"), "{error}");
     assert!(!dir.exists("over.wav")?);
+    let comparison = media.verify(
+        &Project::load(&dir, name)?,
+        &dir,
+        &dir,
+        "legacy.wav",
+        Verification::default(),
+    )?;
+    assert_eq!(comparison["against_project"]["samples_8k_delta"], 0);
 
     edit.master_limiter = MasterLimiter::CeilingDb(-6.);
     save(edit.clone(), 2)?;

@@ -375,8 +375,9 @@ clive-studio media work sync show.clive final.webm
   incompatible pictures. Keep the parts unmodified.
   Clive opens one file per part to verify coverage before starting the mix.
 - Clive copies the VP9 frames from each keyframe start onto one continuous
-  frame clock. It ignores the parts’ audio and renders one full Opus mix
-  from the original audio sources. Keep those available. The report gives
+  frame clock, preserving each part’s video quality. It ignores the parts’
+  audio and renders a new 96 kbps Opus mix from the original audio
+  sources. Keep those available. The report gives
   `video: "copy"`, `ranges`, `frames` and `samples`. Clive checks the
   decoded frame and sample counts and enforces `max_true_peak_db` on
   the full mix before publishing the new file.
@@ -734,7 +735,8 @@ reference in **media**. Use the same half-open range as the render for
 intentional trims, in frames or in 48 kHz samples for audio-only projects.
 The reference must start at the first exported frame or sample. Verification
 needs space for a temporary render and timestamp logs in work.
-Clive unlinks these files before use.
+Clive unlinks these files before use. The temporary comparison render uses
+the project limiter. Only published outputs must pass `max_true_peak_db`.
 Allow time for the render and decodes. Limits are two hours of project
 output and audio per file, and 864,000 decoded pictures per file.
 
